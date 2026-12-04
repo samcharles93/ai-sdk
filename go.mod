@@ -3,7 +3,6 @@ module github.com/samcharles93/ai-sdk
 go 1.27.0
 
 require (
-	github.com/a-h/templ v0.3.1020
 	github.com/pkg/browser v0.0.0-20240102092130-5ac0b6a4141c
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/metric v1.47.0
