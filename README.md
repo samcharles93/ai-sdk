@@ -287,7 +287,6 @@ The project uses `gofumpt` for formatting and `golangci-lint` with `govet`,
 
 - [Examples](ai-sdk-examples/README.md)
 - [Agent missions](agentloop/README.md)
-- [In-process TTS spike](ai-sdk-local/README.md)
 - [Development rules](AGENTS.md)
 
 ## Acknowledgements

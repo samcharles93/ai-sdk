@@ -117,8 +117,7 @@ Go version is in `go.mod`. Adopt `task fmt` output as-is.
   `fix(openai)`). Push only when told.
 - Never commit binaries, `coverage.out` or scratch files. Scratch goes in
   `/tmp`.
-- `ai-sdk-examples/` and `ai-sdk-local/` are separate modules; `task tidy`
-  covers both.
+- `ai-sdk-examples/` is a separate module; `task tidy` covers it.
 
 ## Credentials
 
