@@ -494,3 +494,36 @@ func TestRetryChatStream_ContextCancelled_NoExtraCall(t *testing.T) {
 type smallBackoff struct{}
 
 func (smallBackoff) Backoff(_ int) time.Duration { return 10 * time.Millisecond }
+
+// A zero-value ExponentialBackoff applies its documented defaults: attempt 0
+// waits BaseDelay (1s) and later attempts grow exponentially, capped at
+// MaxDelay. The jitter band is +/-50% of the computed delay.
+func TestExponentialBackoff_ZeroValueDefaults(t *testing.T) {
+	cases := []struct {
+		name    string
+		backoff ExponentialBackoff
+		attempt int
+		wantMin time.Duration
+		wantMax time.Duration
+	}{
+		{name: "attempt 0 uses default BaseDelay", attempt: 0, wantMin: 500 * time.Millisecond, wantMax: 1500 * time.Millisecond},
+		{name: "attempt 3 doubles three times", attempt: 3, wantMin: 4 * time.Second, wantMax: 12 * time.Second},
+		{name: "high attempt capped at default MaxDelay", attempt: 10, wantMin: 15 * time.Second, wantMax: 45 * time.Second},
+		{
+			name:    "explicit BaseDelay used on attempt 0",
+			backoff: ExponentialBackoff{BaseDelay: 100 * time.Millisecond},
+			attempt: 0,
+			wantMin: 50 * time.Millisecond,
+			wantMax: 150 * time.Millisecond,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := tc.backoff.Backoff(tc.attempt)
+			if got < tc.wantMin || got > tc.wantMax {
+				t.Errorf("Backoff(%d) = %v, want %v..%v", tc.attempt, got, tc.wantMin, tc.wantMax)
+			}
+		})
+	}
+}

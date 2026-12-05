@@ -32,15 +32,12 @@ type ExponentialBackoff struct {
 	// Multiplier is the exponential growth factor. Defaults to 2.0.
 	Multiplier float64
 
-	// Jitter is the full-jitter factor (0.0–1.0). Defaults to 0.5.
+	// Jitter is the full-jitter factor (0.0–1.0). Values of zero or less mean
+	// the default, 0.5.
 	Jitter float64
 }
 
 func (b ExponentialBackoff) Backoff(attempt int) time.Duration {
-	if attempt <= 0 {
-		return b.BaseDelay
-	}
-
 	base := float64(b.BaseDelay)
 	if base <= 0 {
 		base = float64(time.Second)
@@ -57,7 +54,7 @@ func (b ExponentialBackoff) Backoff(attempt int) time.Duration {
 	}
 
 	jitter := b.Jitter
-	if jitter < 0 {
+	if jitter <= 0 {
 		jitter = 0.5
 	}
 
@@ -137,7 +134,7 @@ func DefaultRetryableError(err error) bool {
 	}
 
 	for _, sentinel := range retryableSentinels {
-		if isOrContains(err, sentinel) {
+		if errors.Is(err, sentinel) {
 			// ErrQuotaExceeded may include auth/quota issues — check for auth
 			// exclusion *after* the sentinel match lets us short-circuit the
 			// common retryable case.
@@ -179,43 +176,6 @@ func DefaultRetryableError(err error) bool {
 	return false
 }
 
-// isOrContains reports whether err is the target error or (for wrapped
-// errors) contains it in the tree, using errors.Is semantics but also
-// checking the error string for substring matching as a fallback.
-func isOrContains(err, target error) bool {
-	// errors.Is uses Unwrap, so composite error types that embed sentinels
-	// (for example fmt.Errorf("... %w ...", sentinel)) are matched.
-	// Since some provider errors may not implement Unwrap, also fall back
-	// to substring matching on the target's Error() message.
-	if err.Error() == target.Error() {
-		return true
-	}
-	// Simple walk using Unwrap (compatible with Go 1.13+).
-	for {
-		unwrapped := unwrap(err)
-		if unwrapped == nil {
-			break
-		}
-		if unwrapped.Error() == target.Error() || unwrapped == target {
-			return true
-		}
-		err = unwrapped
-	}
-	return false
-}
-
-// unwrap extracts the wrapped error, handling the standard Unwrap() interface.
-func unwrap(err error) error {
-	type wrapper interface {
-		Unwrap() error
-	}
-	w, ok := err.(wrapper)
-	if !ok {
-		return nil
-	}
-	return w.Unwrap()
-}
-
 // isQuotaPermanent checks if an ErrQuotaExceeded error is a permanent auth
 // failure rather than a transient rate limit.
 func isQuotaPermanent(err error) bool {
@@ -227,6 +187,15 @@ func isQuotaPermanent(err error) bool {
 		}
 	}
 	return false
+}
+
+// nextAttemptDelay returns the delay reported for a retryable failure, which
+// is zero on the final attempt: no call follows it, so nothing is waited.
+func nextAttemptDelay(backoff BackoffStrategy, attempt, maxAttempts int, err error) time.Duration {
+	if attempt >= maxAttempts-1 {
+		return 0
+	}
+	return effectiveDelay(backoff, attempt, err)
 }
 
 // effectiveDelay returns the delay to wait before the next retry

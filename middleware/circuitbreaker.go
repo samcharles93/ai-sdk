@@ -91,13 +91,13 @@ func (cb *circuitBreaker) recordResult(success bool) {
 	if success {
 		cb.consecutiveSuccesses++
 		cb.consecutiveFailures = 0
-		if cb.state == CircuitHalfOpen && cb.consecutiveSuccesses >= cb.cfg.SuccessThreshold {
+		if cb.state == CircuitHalfOpen && cb.cfg.SuccessThreshold > 0 && cb.consecutiveSuccesses >= cb.cfg.SuccessThreshold {
 			cb.state = CircuitClosed
 		}
 	} else {
 		cb.consecutiveFailures++
 		cb.consecutiveSuccesses = 0
-		if cb.state == CircuitClosed && cb.consecutiveFailures >= cb.cfg.FailureThreshold {
+		if cb.state == CircuitClosed && cb.cfg.FailureThreshold > 0 && cb.consecutiveFailures >= cb.cfg.FailureThreshold {
 			cb.state = CircuitOpen
 			cb.openSince = time.Now()
 		} else if cb.state == CircuitHalfOpen {

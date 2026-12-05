@@ -30,7 +30,7 @@ func (p *retrySpeechProvider) GenerateSpeech(ctx context.Context, req speech.Gen
 		if err == nil || !p.retryable(err) {
 			return resp, err
 		}
-		delay := effectiveDelay(p.backoff, attempt, err)
+		delay := nextAttemptDelay(p.backoff, attempt, maxAttempts, err)
 		if p.cfg.OnAttempt != nil {
 			p.cfg.OnAttempt(attempt, err, delay)
 		}

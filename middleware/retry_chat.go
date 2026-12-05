@@ -36,7 +36,7 @@ func (p *retryChatProvider) Chat(ctx context.Context, req chat.Request) (chat.Re
 		if err == nil || !p.retryable(err) {
 			return resp, err
 		}
-		delay := effectiveDelay(p.backoff, attempt, err)
+		delay := nextAttemptDelay(p.backoff, attempt, maxAttempts, err)
 		if p.cfg.OnAttempt != nil {
 			p.cfg.OnAttempt(attempt, err, delay)
 		}
@@ -58,7 +58,7 @@ func (p *retryChatProvider) ChatStream(ctx context.Context, req chat.Request) (c
 		if err == nil || !p.retryable(err) {
 			return stream, err
 		}
-		delay := effectiveDelay(p.backoff, attempt, err)
+		delay := nextAttemptDelay(p.backoff, attempt, maxAttempts, err)
 		if p.cfg.OnAttempt != nil {
 			p.cfg.OnAttempt(attempt, err, delay)
 		}
