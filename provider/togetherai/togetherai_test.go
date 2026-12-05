@@ -190,7 +190,11 @@ func TestGenerateImage_ProviderOptionsAsMap(t *testing.T) {
 	_, err := p.GenerateImage(context.Background(), image.GenerateImageRequest{
 		Model: "m", Prompt: "p",
 		ProviderOptions: map[string]any{
-			"togetherai": map[string]any{"steps": 12, "negative_prompt": "blurry"},
+			"togetherai": map[string]any{
+				"steps":           12,
+				"negative_prompt": "blurry",
+				"strength":        0.85,
+			},
 		},
 	})
 	if err != nil {
@@ -201,6 +205,9 @@ func TestGenerateImage_ProviderOptionsAsMap(t *testing.T) {
 	}
 	if captured["negative_prompt"] != "blurry" {
 		t.Fatalf("negative_prompt: %+v", captured["negative_prompt"])
+	}
+	if str, _ := captured["strength"].(float64); str != 0.85 {
+		t.Fatalf("extra strength passthrough: %+v", captured["strength"])
 	}
 }
 
