@@ -156,8 +156,8 @@ func TestTranscribe_FormFields(t *testing.T) {
 		wantInclude   bool
 		wantTS        string
 	}{
-		{name: "with include", includeFields: true, wantInclude: true, wantTS: "segment"},
-		{name: "without include", includeFields: false, wantInclude: false, wantTS: "segment"},
+		{name: "with include", includeFields: true, wantInclude: true, wantTS: "word"},
+		{name: "without include", includeFields: false, wantInclude: false, wantTS: "word"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -177,8 +177,9 @@ func TestTranscribe_FormFields(t *testing.T) {
 
 			po := map[string]any{
 				"openai": map[string]any{
-					"response_format": "json",
-					"include":         []any{"index", "logprob"},
+					"response_format":         "json",
+					"timestamp_granularities": []string{"word"},
+					"include":                 []string{"index", "logprob"},
 				},
 			}
 			req := transcribe.TranscribeRequest{
@@ -216,6 +217,33 @@ func TestTranscribe_FormFields(t *testing.T) {
 			}
 			if !strings.HasPrefix(gotFileName, "audio.") {
 				t.Errorf("file name = %q, want audio.<ext>", gotFileName)
+			}
+		})
+	}
+}
+
+// TestTranscribe_RejectsNonJSONResponseFormat verifies a plain text or
+// subtitle format is refused rather than failing to decode later.
+func TestTranscribe_RejectsNonJSONResponseFormat(t *testing.T) {
+	for _, format := range []string{"text", "srt", "vtt"} {
+		t.Run(format, func(t *testing.T) {
+			srv := newTestServer(t, http.StatusOK, "hello world", nil)
+
+			_, err := Transcribe(context.Background(), Config{
+				Provider:   "openai",
+				BaseURL:    srv.URL,
+				APIKey:     "k",
+				HTTPClient: srv.Client(),
+			}, transcribe.TranscribeRequest{
+				Model:           "whisper-1",
+				Audio:           []byte("fake audio"),
+				ProviderOptions: map[string]any{"openai": map[string]any{"response_format": format}},
+			})
+			if !errors.Is(err, transcribe.ErrInvalidRequest) {
+				t.Fatalf("expected ErrInvalidRequest, got %v", err)
+			}
+			if !strings.Contains(err.Error(), format) {
+				t.Errorf("error does not name the format: %v", err)
 			}
 		})
 	}

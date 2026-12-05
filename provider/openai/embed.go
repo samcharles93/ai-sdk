@@ -47,6 +47,13 @@ type wireEmbedResponse struct {
 	Usage  wireEmbedUsage   `json:"usage"`
 }
 
+// EmbedOptions are the OpenAI-specific settings read from
+// embed.Request.ProviderOptions["openai"].
+type EmbedOptions struct {
+	Dimensions int    `json:"dimensions,omitzero"`
+	User       string `json:"user,omitempty"`
+}
+
 // --- Embed ----------------------------------------------------------------
 
 // Embed produces embedding vectors for the given inputs using OpenAI's
@@ -66,13 +73,15 @@ func (p *Provider) Embed(ctx context.Context, req embed.Request) (embed.Response
 	}
 
 	// Parse provider options for OpenAI-specific settings.
-	if opts, ok := req.ProviderOptions["openai"].(map[string]any); ok {
-		if dims, ok := opts["dimensions"].(float64); ok && dims > 0 {
-			body.Dimensions = int(dims)
-		}
-		if user, ok := opts["user"].(string); ok && user != "" {
-			body.User = user
-		}
+	opts, err := embed.ProviderOptionsFor[EmbedOptions](req.ProviderOptions, "openai")
+	if err != nil {
+		return embed.Response{}, fmt.Errorf("openai: parse embed provider options: %w", err)
+	}
+	if opts.Dimensions > 0 {
+		body.Dimensions = opts.Dimensions
+	}
+	if opts.User != "" {
+		body.User = opts.User
 	}
 
 	buf, err := json.Marshal(body)
