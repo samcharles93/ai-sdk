@@ -188,7 +188,13 @@ func TestInteractionsChatResponse(t *testing.T) {
 			}
 			want := chat.Response{
 				ID: "i1", Model: "gemini-4-argon", Role: chat.RoleAssistant, Content: "Let me check.",
-				Parts:        chat.Parts{chat.ReasoningPart{Text: "thinking"}, chat.TextPart{Text: "Let me check."}},
+				Parts: chat.Parts{
+					chat.ReasoningPart{
+						Text:             "thinking",
+						ProviderMetadata: map[string]any{"gemini": map[string]any{"thought_signature": "sig"}},
+					},
+					chat.TextPart{Text: "Let me check."},
+				},
 				ToolCalls:    []chat.ToolCall{{ID: "c1", Name: "get_weather", Arguments: `{"city":"Paris"}`}},
 				FinishReason: "tool_calls",
 				Usage:        chat.Usage{PromptTokens: 5, CompletionTokens: 5, TotalTokens: 10},
@@ -356,6 +362,305 @@ func TestInteractionsStreamToolArguments(t *testing.T) {
 			steps := last.ProviderMetadata["gemini"].(interactionsMessageOptions).InteractionSteps
 			if want := `{"type":"function_call","id":"c1","name":"f","arguments":` + tt.want + `}`; len(steps) != 1 || string(steps[0]) != want {
 				t.Errorf("replay = %s, want %s", steps, want)
+			}
+		})
+	}
+}
+
+func TestInteractions_ReasoningPartRoundTrip(t *testing.T) {
+	var got []byte
+	p := newTestInteractions(t, func(w http.ResponseWriter, r *http.Request) {
+		got, _ = io.ReadAll(r.Body)
+		_, _ = io.WriteString(w, `{"id":"i1","status":"completed","steps":[
+			{"type":"thought","signature":"new_sig","summary":[{"type":"text","text":"evaluating"}]},
+			{"type":"model_output","content":[{"type":"text","text":"done"}]}
+		]}`)
+	})
+
+	req := chat.Request{
+		Model: "gemini-4-hydrogen",
+		Messages: []chat.Message{
+			{Role: chat.RoleUser, Content: "solve this"},
+			{
+				Role: chat.RoleAssistant,
+				Parts: chat.Parts{
+					chat.ReasoningPart{
+						Text: "step 1 reasoning",
+						ProviderMetadata: map[string]any{
+							"gemini": map[string]any{"thought_signature": "sig_turn1"},
+						},
+					},
+					chat.TextPart{Text: "step 1 answer"},
+				},
+			},
+			{Role: chat.RoleUser, Content: "next step"},
+		},
+	}
+
+	resp, err := p.Chat(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wantBody := `{"model":"gemini-4-hydrogen","store":false,"input":[
+		{"type":"user_input","content":[{"type":"text","text":"solve this"}]},
+		{"type":"thought","signature":"sig_turn1","summary":[{"type":"text","text":"step 1 reasoning"}]},
+		{"type":"model_output","content":[{"type":"text","text":"step 1 answer"}]},
+		{"type":"user_input","content":[{"type":"text","text":"next step"}]}]}`
+
+	var gotV, wantV any
+	if err := json.Unmarshal(got, &gotV); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(wantBody), &wantV); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(gotV, wantV) {
+		t.Errorf("request body\n got: %s\nwant: %s", got, wantBody)
+	}
+
+	if len(resp.Parts) != 2 {
+		t.Fatalf("resp.Parts len = %d, want 2", len(resp.Parts))
+	}
+	rp, ok := resp.Parts[0].(chat.ReasoningPart)
+	if !ok {
+		t.Fatalf("parts[0] is %T, want ReasoningPart", resp.Parts[0])
+	}
+	if rp.Text != "evaluating" {
+		t.Errorf("rp.Text = %q, want evaluating", rp.Text)
+	}
+	sig := extractThoughtSignature(rp.ProviderMetadata)
+	if sig != "new_sig" {
+		t.Errorf("rp signature = %q, want new_sig", sig)
+	}
+}
+
+func TestInteractions_ThoughtEmptySummary(t *testing.T) {
+	p := newTestInteractions(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"id":"i1","status":"completed","steps":[
+			{"type":"thought","signature":"minimal_sig"},
+			{"type":"model_output","content":[{"type":"text","text":"Paris"}]}
+		]}`)
+	})
+
+	resp, err := p.Chat(context.Background(), chat.Request{
+		Model:    "gemini-3.5-flash-lite",
+		Messages: []chat.Message{{Role: chat.RoleUser, Content: "capital of France"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Parts) != 2 {
+		t.Fatalf("parts len = %d, want 2 (thought + text)", len(resp.Parts))
+	}
+	rp, ok := resp.Parts[0].(chat.ReasoningPart)
+	if !ok {
+		t.Fatalf("parts[0] is %T, want ReasoningPart", resp.Parts[0])
+	}
+	if rp.Text != "" {
+		t.Errorf("rp.Text = %q, want empty summary", rp.Text)
+	}
+	if sig := extractThoughtSignature(rp.ProviderMetadata); sig != "minimal_sig" {
+		t.Errorf("rp signature = %q, want minimal_sig", sig)
+	}
+}
+
+func TestInteractions_StreamInitialStepContent(t *testing.T) {
+	events := []string{
+		`{"event_type":"interaction.created","event_id":"e1","interaction":{"id":"i1","status":"in_progress"}}`,
+		`{"event_type":"step.start","event_id":"e2","index":0,"step":{"type":"thought","signature":"","summary":[{"type":"text","text":"initial thought"}]}}`,
+		`{"event_type":"step.delta","event_id":"e3","index":0,"delta":{"type":"thought_signature","signature":"sig_123"}}`,
+		`{"event_type":"step.stop","event_id":"e4","index":0}`,
+		`{"event_type":"step.start","event_id":"e5","index":1,"step":{"type":"model_output","content":[{"type":"text","text":"hello "}]}}`,
+		`{"event_type":"step.delta","event_id":"e6","index":1,"delta":{"type":"text","text":"world"}}`,
+		`{"event_type":"step.stop","event_id":"e7","index":1}`,
+		`{"event_type":"interaction.completed","event_id":"e8","interaction":{"id":"i1","status":"completed","usage":{"total_tokens":10}}}`,
+	}
+
+	p := newTestInteractions(t, func(w http.ResponseWriter, _ *http.Request) {
+		for _, e := range events {
+			_, _ = io.WriteString(w, "event: x\ndata: "+e+"\n\n")
+		}
+		_, _ = io.WriteString(w, "event: done\ndata: [DONE]\n\n")
+	})
+
+	s, err := p.ChatStream(context.Background(), chat.Request{
+		Model:    "gemini-4-hydrogen",
+		Messages: []chat.Message{{Role: chat.RoleUser, Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+
+	var text, reasoning strings.Builder
+	var last chat.Chunk
+	for {
+		c, err := s.Next(context.Background())
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		text.WriteString(c.Delta)
+		reasoning.WriteString(c.ReasoningDelta)
+		last = c
+	}
+
+	if reasoning.String() != "initial thought" {
+		t.Errorf("reasoning = %q, want 'initial thought'", reasoning.String())
+	}
+	if text.String() != "hello world" {
+		t.Errorf("text = %q, want 'hello world'", text.String())
+	}
+	steps := last.ProviderMetadata["gemini"].(interactionsMessageOptions).InteractionSteps
+	wantSteps := []string{
+		`{"type":"thought","signature":"sig_123","summary":[{"type":"text","text":"initial thought"}]}`,
+		`{"type":"model_output","content":[{"type":"text","text":"hello world"}]}`,
+	}
+	for i, w := range wantSteps {
+		if i >= len(steps) || string(steps[i]) != w {
+			t.Errorf("step[%d] = %s, want %s", i, steps[i], w)
+		}
+	}
+}
+
+func TestInteractions_StreamBuiltinToolSignature(t *testing.T) {
+	events := []string{
+		`{"event_type":"interaction.created","event_id":"e1","interaction":{"id":"i1","status":"in_progress"}}`,
+		`{"event_type":"step.start","event_id":"e2","index":0,"step":{"type":"google_search_call","id":"s1","arguments":{"queries":["weather"]}}}`,
+		`{"event_type":"step.delta","event_id":"e3","index":0,"delta":{"type":"google_search_call","signature":"search_sig_1"}}`,
+		`{"event_type":"step.stop","event_id":"e4","index":0}`,
+		`{"event_type":"step.start","event_id":"e5","index":1,"step":{"type":"model_output"}}`,
+		`{"event_type":"step.delta","event_id":"e6","index":1,"delta":{"type":"text","text":"Sunny in Paris"}}`,
+		`{"event_type":"step.stop","event_id":"e7","index":1}`,
+		`{"event_type":"interaction.completed","event_id":"e8","interaction":{"id":"i1","status":"completed"}}`,
+	}
+
+	p := newTestInteractions(t, func(w http.ResponseWriter, _ *http.Request) {
+		for _, e := range events {
+			_, _ = io.WriteString(w, "event: x\ndata: "+e+"\n\n")
+		}
+		_, _ = io.WriteString(w, "event: done\ndata: [DONE]\n\n")
+	})
+
+	s, err := p.ChatStream(context.Background(), chat.Request{
+		Model:    "gemini-4-hydrogen",
+		Messages: []chat.Message{{Role: chat.RoleUser, Content: "weather"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+
+	var last chat.Chunk
+	for {
+		c, err := s.Next(context.Background())
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		last = c
+	}
+
+	steps := last.ProviderMetadata["gemini"].(interactionsMessageOptions).InteractionSteps
+	if len(steps) != 2 {
+		t.Fatalf("steps len = %d, want 2", len(steps))
+	}
+	wantStep0 := `{"type":"google_search_call","id":"s1","arguments":{"queries":["weather"]},"signature":"search_sig_1"}`
+	if string(steps[0]) != wantStep0 {
+		t.Errorf("step[0] = %s, want %s", steps[0], wantStep0)
+	}
+}
+
+func TestInteractions_BuiltinToolsAndOptions(t *testing.T) {
+	var got []byte
+	p := newTestInteractions(t, func(w http.ResponseWriter, r *http.Request) {
+		got, _ = io.ReadAll(r.Body)
+		_, _ = io.WriteString(w, `{"id":"i1","status":"completed","steps":[]}`)
+	})
+
+	schema := map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"city": map[string]any{"type": "string"}},
+		"required":   []any{"city"},
+	}
+
+	_, err := p.Chat(context.Background(), chat.Request{
+		Model:    "gemini-4-hydrogen",
+		Messages: []chat.Message{{Role: chat.RoleUser, Content: "search and extract"}},
+		ProviderOptions: map[string]any{
+			"gemini": InteractionsOptions{
+				GoogleSearch:    true,
+				CodeExecution:   true,
+				URLContext:      true,
+				ReasoningEffort: "high",
+				ResponseFormat: map[string]any{
+					"type":      "text",
+					"mime_type": "application/json",
+					"schema":    schema,
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var gotBody map[string]any
+	if err := json.Unmarshal(got, &gotBody); err != nil {
+		t.Fatal(err)
+	}
+
+	tools, ok := gotBody["tools"].([]any)
+	if !ok || len(tools) != 3 {
+		t.Fatalf("tools = %v, want 3 built-in tools", gotBody["tools"])
+	}
+	wantToolTypes := []string{"google_search", "code_execution", "url_context"}
+	for i, wt := range wantToolTypes {
+		toolMap := tools[i].(map[string]any)
+		if toolMap["type"] != wt {
+			t.Errorf("tools[%d].type = %v, want %s", i, toolMap["type"], wt)
+		}
+	}
+
+	gen := gotBody["generation_config"].(map[string]any)
+	if gen["thinking_level"] != "high" {
+		t.Errorf("thinking_level = %v, want high", gen["thinking_level"])
+	}
+
+	rf, ok := gotBody["response_format"].(map[string]any)
+	if !ok || rf["type"] != "text" || rf["mime_type"] != "application/json" {
+		t.Errorf("response_format = %v", gotBody["response_format"])
+	}
+}
+
+func TestInteractions_StatusErrorClassification(t *testing.T) {
+	tests := []struct {
+		code    string
+		msg     string
+		wantErr error
+	}{
+		{"RESOURCE_EXHAUSTED", "quota exceeded", chat.ErrRateLimited},
+		{"rate_limit_exceeded", "too many requests", chat.ErrRateLimited},
+		{"PERMISSION_DENIED", "api key invalid", chat.ErrAuthFailed},
+		{"INVALID_ARGUMENT", "bad request parameter", chat.ErrInvalidRequest},
+		{"UNAVAILABLE", "backend down", chat.ErrProviderUnavailable},
+	}
+	for _, tt := range tests {
+		t.Run(tt.code, func(t *testing.T) {
+			p := newTestInteractions(t, func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, `{"id":"i1","status":"failed","errors":[{"code":"`+tt.code+`","message":"`+tt.msg+`"}]}`)
+			})
+			_, err := p.Chat(context.Background(), chat.Request{
+				Model:    "gemini-4-argon",
+				Messages: []chat.Message{{Role: chat.RoleUser, Content: "test"}},
+			})
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("err = %v, want errors.Is %v", err, tt.wantErr)
 			}
 		})
 	}

@@ -58,13 +58,26 @@ func (p *Interactions) Name() string { return "gemini" }
 
 var _ chat.Provider = (*Interactions)(nil)
 
-// interactionsOptions is the request provider-options bucket "gemini".
-type interactionsOptions struct {
+// InteractionsOptions is the request provider-options bucket "gemini".
+type InteractionsOptions struct {
 	// Background runs the request as a stored background interaction,
 	// required for long decode (max_output_tokens above 65,536).
-	Background        bool   `json:"background,omitzero"`
-	ThinkingLevel     string `json:"thinking_level,omitempty"`
+	Background bool `json:"background,omitzero"`
+	// ThinkingLevel controls the reasoning effort: "minimal", "low",
+	// "medium", "high", "xhigh".
+	ThinkingLevel string `json:"thinking_level,omitempty"`
+	// ThinkingSummaries controls thought summaries: "auto", "none".
 	ThinkingSummaries string `json:"thinking_summaries,omitempty"`
+	// ReasoningEffort is an alias for ThinkingLevel for provider neutrality.
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+	// GoogleSearch enables the built-in Google Search grounding tool.
+	GoogleSearch bool `json:"google_search,omitzero"`
+	// CodeExecution enables the built-in Python code execution tool.
+	CodeExecution bool `json:"code_execution,omitzero"`
+	// URLContext enables the built-in URL retrieval context tool.
+	URLContext bool `json:"url_context,omitzero"`
+	// ResponseFormat enables structured output (e.g. JSON schema).
+	ResponseFormat any `json:"response_format,omitempty"`
 }
 
 // interactionsMessageOptions is the message provider-options bucket "gemini"
@@ -90,7 +103,7 @@ type ixStep struct {
 	Name      string         `json:"name,omitempty"`
 	Arguments jsontext.Value `json:"arguments,omitzero"`
 	CallID    string         `json:"call_id,omitempty"`
-	Result    []ixContent    `json:"result,omitempty"`
+	Result    any            `json:"result,omitempty"`
 	Signature string         `json:"signature,omitempty"`
 	Summary   []ixContent    `json:"summary,omitempty"`
 }
@@ -135,6 +148,7 @@ type ixEvent struct {
 	InteractionID string         `json:"interaction_id"`
 	Status        string         `json:"status"`
 	Error         *ixError       `json:"error"`
+	Usage         *ixUsage       `json:"usage,omitempty"`
 }
 
 type ixDelta struct {
@@ -143,6 +157,8 @@ type ixDelta struct {
 	Signature string     `json:"signature"`
 	Arguments string     `json:"arguments"`
 	Content   *ixContent `json:"content"`
+	Data      string     `json:"data"`
+	MimeType  string     `json:"mime_type"`
 }
 
 // --- request ----------------------------------------------------------------
@@ -193,6 +209,31 @@ func assistantSteps(m chat.Message) ([]jsontext.Value, error) {
 		return opts.InteractionSteps, nil
 	}
 	var steps []any
+
+	// Extract reasoning text and thought signature from ReasoningPart or message options.
+	var reasoningText, reasoningSig string
+	for _, part := range m.GetParts() {
+		if rp, ok := part.(chat.ReasoningPart); ok {
+			reasoningText = rp.Text
+			reasoningSig = extractThoughtSignature(rp.ProviderMetadata)
+			break
+		}
+	}
+	if reasoningSig == "" {
+		reasoningSig = extractThoughtSignature(m.ProviderOptions)
+	}
+	if reasoningText != "" || reasoningSig != "" {
+		var summary []ixContent
+		if reasoningText != "" {
+			summary = []ixContent{{Type: "text", Text: reasoningText}}
+		}
+		steps = append(steps, ixStep{
+			Type:      "thought",
+			Signature: reasoningSig,
+			Summary:   summary,
+		})
+	}
+
 	if content := ixContentFromParts(m.GetParts()); len(content) > 0 {
 		steps = append(steps, ixStep{Type: "model_output", Content: content})
 	}
@@ -217,7 +258,33 @@ func assistantSteps(m chat.Message) ([]jsontext.Value, error) {
 	return raw, nil
 }
 
+func extractThoughtSignature(meta map[string]any) string {
+	if meta == nil {
+		return ""
+	}
+	if sig, ok := meta["thought_signature"].(string); ok && sig != "" {
+		return sig
+	}
+	if sig, ok := meta["signature"].(string); ok && sig != "" {
+		return sig
+	}
+	if g, ok := meta["gemini"].(map[string]any); ok {
+		if sig, ok := g["thought_signature"].(string); ok && sig != "" {
+			return sig
+		}
+		if sig, ok := g["signature"].(string); ok && sig != "" {
+			return sig
+		}
+	}
+	return ""
+}
+
 func (p *Interactions) buildBody(req chat.Request, stream bool) (map[string]any, []chat.Warning, error) {
+	opts, err := chat.ProviderOptionsFor[InteractionsOptions](req.ProviderOptions, "gemini")
+	if err != nil {
+		return nil, nil, err
+	}
+
 	var system []string
 	var input []any
 	toolNames := map[string]string{}
@@ -235,6 +302,14 @@ func (p *Interactions) buildBody(req chat.Request, stream bool) (map[string]any,
 			if err != nil {
 				return nil, nil, err
 			}
+			if len(m.ToolCalls) == 0 {
+				for _, rawStep := range steps {
+					var s ixStep
+					if err := json.Unmarshal(rawStep, &s); err == nil && s.Type == "function_call" {
+						toolNames[s.ID] = s.Name
+					}
+				}
+			}
 			for _, s := range steps {
 				input = append(input, s)
 			}
@@ -243,9 +318,16 @@ func (p *Interactions) buildBody(req chat.Request, stream bool) (map[string]any,
 			if name == "" {
 				name = toolNames[m.ToolCallID]
 			}
+			resultContent := ixContentFromParts(m.GetParts())
+			var result any
+			if len(resultContent) > 0 {
+				result = resultContent
+			} else {
+				result = []ixContent{{Type: "text", Text: m.Text()}}
+			}
 			input = append(input, ixStep{
 				Type: "function_result", Name: name, CallID: m.ToolCallID,
-				Result: []ixContent{{Type: "text", Text: m.Text()}},
+				Result: result,
 			})
 		default:
 			content := ixContentFromParts(m.GetParts())
@@ -263,25 +345,34 @@ func (p *Interactions) buildBody(req chat.Request, stream bool) (map[string]any,
 	if len(system) > 0 {
 		body["system_instruction"] = strings.Join(system, "\n")
 	}
-	if len(req.Tools) > 0 {
-		tools := make([]map[string]any, 0, len(req.Tools))
-		for _, t := range req.Tools {
-			tool := map[string]any{"type": "function", "name": t.Name}
-			if t.Description != "" {
-				tool["description"] = t.Description
-			}
-			if len(t.Parameters) > 0 {
-				tool["parameters"] = t.Parameters
-			}
-			tools = append(tools, tool)
+
+	var tools []map[string]any
+	if opts.GoogleSearch {
+		tools = append(tools, map[string]any{"type": "google_search"})
+	}
+	if opts.CodeExecution {
+		tools = append(tools, map[string]any{"type": "code_execution"})
+	}
+	if opts.URLContext {
+		tools = append(tools, map[string]any{"type": "url_context"})
+	}
+	for _, t := range req.Tools {
+		tool := map[string]any{"type": "function", "name": t.Name}
+		if t.Description != "" {
+			tool["description"] = t.Description
 		}
+		if len(t.Parameters) > 0 {
+			tool["parameters"] = t.Parameters
+		}
+		tools = append(tools, tool)
+	}
+	if len(tools) > 0 {
 		body["tools"] = tools
 	}
-
-	opts, err := chat.ProviderOptionsFor[interactionsOptions](req.ProviderOptions, "gemini")
-	if err != nil {
-		return nil, nil, err
+	if opts.ResponseFormat != nil {
+		body["response_format"] = opts.ResponseFormat
 	}
+
 	var warnings []chat.Warning
 	maxTokens := req.MaxTokens
 	if opts.Background {
@@ -301,14 +392,18 @@ func (p *Interactions) buildBody(req chat.Request, stream bool) (map[string]any,
 	if req.Temperature != 0 && req.ModelInfo.TemperatureSupported() {
 		gen["temperature"] = req.Temperature
 	}
-	if req.TopP != 0 {
+	if req.TopP != 0 && req.ModelInfo.TemperatureSupported() {
 		gen["top_p"] = req.TopP
 	}
 	if len(req.Stop) > 0 {
 		gen["stop_sequences"] = req.Stop
 	}
-	if opts.ThinkingLevel != "" {
-		gen["thinking_level"] = opts.ThinkingLevel
+	thinkingLevel := opts.ThinkingLevel
+	if thinkingLevel == "" {
+		thinkingLevel = opts.ReasoningEffort
+	}
+	if thinkingLevel != "" {
+		gen["thinking_level"] = thinkingLevel
 	}
 	if opts.ThinkingSummaries != "" {
 		gen["thinking_summaries"] = opts.ThinkingSummaries
@@ -465,8 +560,20 @@ func interactionResponse(model string, ix ixInteraction) (chat.Response, error) 
 		replay = append(replay, raw)
 		switch step.Type {
 		case "thought":
-			if summary := contentText(step.Summary); summary != "" {
-				out.Parts = append(out.Parts, chat.ReasoningPart{Text: summary})
+			summary := contentText(step.Summary)
+			var meta map[string]any
+			if step.Signature != "" {
+				meta = map[string]any{
+					"gemini": map[string]any{
+						"thought_signature": step.Signature,
+					},
+				}
+			}
+			if summary != "" || step.Signature != "" {
+				out.Parts = append(out.Parts, chat.ReasoningPart{
+					Text:             summary,
+					ProviderMetadata: meta,
+				})
 			}
 		case "model_output":
 			for _, c := range step.Content {
@@ -513,8 +620,20 @@ func statusError(status string, errs []ixError) error {
 	switch status {
 	case "failed":
 		msg := "interaction failed"
+		var code string
 		if len(errs) > 0 {
 			msg = errs[0].Message
+			code = errs[0].Code
+		}
+		lower := strings.ToLower(code + " " + msg)
+		if strings.Contains(lower, "resource_exhausted") || strings.Contains(lower, "rate_limit") || strings.Contains(lower, "quota") || strings.Contains(lower, "too_many_requests") {
+			return fmt.Errorf("gemini: %s: %w", msg, chat.ErrRateLimited)
+		}
+		if strings.Contains(lower, "unauthenticated") || strings.Contains(lower, "permission_denied") || strings.Contains(lower, "auth") {
+			return fmt.Errorf("gemini: %s: %w", msg, chat.ErrAuthFailed)
+		}
+		if strings.Contains(lower, "invalid_argument") || strings.Contains(lower, "bad_request") {
+			return fmt.Errorf("gemini: %s: %w", msg, chat.ErrInvalidRequest)
 		}
 		return fmt.Errorf("gemini: %s: %w", msg, chat.ErrProviderUnavailable)
 	case "cancelled":
@@ -527,7 +646,7 @@ func finishReason(status string, toolCalls bool) string {
 	switch {
 	case toolCalls || status == "requires_action":
 		return "tool_calls"
-	case status == "incomplete":
+	case status == "incomplete", status == "requires_continuation":
 		return "length"
 	default:
 		return "stop"
@@ -567,9 +686,16 @@ func (a *ixStepAcc) raw() jsontext.Value {
 	s := a.step
 	switch s.Type {
 	case "model_output":
-		if a.text.Len() > 0 {
-			s.Content = append(s.Content, ixContent{Type: "text", Text: a.text.String()})
+		var content []ixContent
+		for _, c := range a.step.Content {
+			if c.Type != "text" {
+				content = append(content, c)
+			}
 		}
+		if a.text.Len() > 0 {
+			content = append([]ixContent{{Type: "text", Text: a.text.String()}}, content...)
+		}
+		s.Content = content
 	case "function_call":
 		if a.args.Len() > 0 && jsontext.Value([]byte(a.args.String())).IsValid() {
 			s.Arguments = jsontext.Value(a.args.String())
@@ -594,6 +720,7 @@ type ixStream struct {
 	warnings    []chat.Warning
 	id          string
 	lastEventID string
+	lastUsage   *ixUsage
 	reconnects  int
 	toolIndex   map[int]int
 	steps       map[int]*ixStepAcc
@@ -679,10 +806,16 @@ func (s *ixStream) reconnect(ctx context.Context, cause error) error {
 }
 
 func (s *ixStream) apply(ev ixEvent) (chat.Chunk, bool, error) {
+	if ev.Usage != nil {
+		s.lastUsage = ev.Usage
+	}
 	switch ev.EventType {
 	case "interaction.created":
 		if ev.Interaction != nil {
 			s.id, s.status = ev.Interaction.ID, ev.Interaction.Status
+			if ev.Interaction.Usage != nil {
+				s.lastUsage = ev.Interaction.Usage
+			}
 		}
 	case "interaction.status_update":
 		s.status = ev.Status
@@ -704,14 +837,40 @@ func (s *ixStream) apply(ev ixEvent) (chat.Chunk, bool, error) {
 			delta := chat.ToolCallDelta{Index: idx, ID: acc.step.ID, Name: acc.step.Name}
 			return chat.Chunk{Role: chat.RoleAssistant, ToolCallDeltas: []chat.ToolCallDelta{delta}}, true, nil
 		}
+		if acc.step.Type == "thought" {
+			if initSum := contentText(acc.step.Summary); initSum != "" {
+				acc.sum.WriteString(initSum)
+				return chat.Chunk{Role: chat.RoleAssistant, ReasoningDelta: initSum}, true, nil
+			}
+		}
+		if acc.step.Type == "model_output" {
+			if initText := contentText(acc.step.Content); initText != "" {
+				acc.text.WriteString(initText)
+				return chat.Chunk{Role: chat.RoleAssistant, Delta: initText}, true, nil
+			}
+		}
 	case "step.delta":
 		return s.applyDelta(ev)
+	case "step.stop":
+		return chat.Chunk{}, false, nil
 	case "interaction.completed":
 		return s.complete(ev.Interaction)
 	case "error":
 		msg := "stream error"
+		var code string
 		if ev.Error != nil {
 			msg = ev.Error.Message
+			code = ev.Error.Code
+		}
+		lower := strings.ToLower(code + " " + msg)
+		if strings.Contains(lower, "resource_exhausted") || strings.Contains(lower, "rate_limit") || strings.Contains(lower, "quota") || strings.Contains(lower, "too_many_requests") {
+			return chat.Chunk{}, false, fmt.Errorf("gemini: %s: %w", msg, chat.ErrRateLimited)
+		}
+		if strings.Contains(lower, "unauthenticated") || strings.Contains(lower, "permission_denied") || strings.Contains(lower, "auth") {
+			return chat.Chunk{}, false, fmt.Errorf("gemini: %s: %w", msg, chat.ErrAuthFailed)
+		}
+		if strings.Contains(lower, "invalid_argument") || strings.Contains(lower, "bad_request") {
+			return chat.Chunk{}, false, fmt.Errorf("gemini: %s: %w", msg, chat.ErrInvalidRequest)
 		}
 		return chat.Chunk{}, false, fmt.Errorf("gemini: %s: %w", msg, chat.ErrProviderUnavailable)
 	}
@@ -727,24 +886,35 @@ func (s *ixStream) applyDelta(ev ixEvent) (chat.Chunk, bool, error) {
 	// An undecodable delta leaves Type empty and is skipped like any
 	// unknown delta type the API may add.
 	_ = json.Unmarshal(ev.Delta, &d)
+	if d.Signature != "" {
+		acc.step.Signature += d.Signature
+	}
 	chunk := chat.Chunk{Role: chat.RoleAssistant}
 	switch d.Type {
 	case "text":
 		acc.text.WriteString(d.Text)
 		chunk.Delta = d.Text
 	case "thought_summary":
-		if d.Content == nil || d.Content.Type != "text" {
+		text := d.Text
+		if d.Content != nil && d.Content.Type == "text" {
+			text = d.Content.Text
+		}
+		if text == "" {
 			return chat.Chunk{}, false, nil
 		}
-		acc.sum.WriteString(d.Content.Text)
-		chunk.ReasoningDelta = d.Content.Text
+		acc.sum.WriteString(text)
+		chunk.ReasoningDelta = text
 	case "thought_signature":
-		acc.step.Signature += d.Signature
 		return chat.Chunk{}, false, nil
 	case "arguments_delta":
 		acc.step.Arguments = nil
 		acc.args.WriteString(d.Arguments)
 		chunk.ToolCallDeltas = []chat.ToolCallDelta{{Index: s.toolIndex[ev.Index], ArgsDelta: d.Arguments}}
+	case "image":
+		if d.Data != "" {
+			acc.step.Content = append(acc.step.Content, ixContent{Type: "image", MimeType: d.MimeType, Data: d.Data})
+		}
+		return chat.Chunk{}, false, nil
 	default:
 		return chat.Chunk{}, false, nil
 	}
@@ -765,6 +935,10 @@ func (s *ixStream) complete(ix *ixInteraction) (chat.Chunk, bool, error) {
 			usage := ix.Usage.toUsage()
 			chunk.Usage = &usage
 		}
+	}
+	if chunk.Usage == nil && s.lastUsage != nil {
+		usage := s.lastUsage.toUsage()
+		chunk.Usage = &usage
 	}
 	chunk.FinishReason = finishReason(s.status, len(s.toolIndex) > 0)
 	replay := make([]jsontext.Value, 0, len(s.order))
