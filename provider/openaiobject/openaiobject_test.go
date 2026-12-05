@@ -8,11 +8,13 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
 	errx "github.com/samcharles93/ai-sdk/error"
 	"github.com/samcharles93/ai-sdk/object"
+	"github.com/samcharles93/ai-sdk/schema"
 )
 
 func TestGenerateObject_Success(t *testing.T) {
@@ -126,6 +128,58 @@ func TestGenerateObject_SchemaEnforcement(t *testing.T) {
 	}
 	if _, hasJSONSchema := rf2["json_schema"]; hasJSONSchema {
 		t.Errorf("fallback should not include json_schema: %#v", rf2)
+	}
+}
+
+// strictAddress, strictProfile exercise the schema.FromType shapes OpenAI
+// strict mode rejects: optional fields (omitempty, and a non-pointer) that
+// FromType leaves out of required, and a nested object with no
+// additionalProperties.
+type strictAddress struct {
+	Street string `json:"street"`
+	Zip    string `json:"zip,omitempty"`
+}
+
+type strictProfile struct {
+	Name    string        `json:"name"`
+	Age     int           `json:"age,omitempty"`
+	Nick    *string       `json:"nick"`
+	Address strictAddress `json:"address"`
+}
+
+func TestGenerateObject_StrictSchemaPayload(t *testing.T) {
+	var gotRaw []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotRaw, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{
+			"id":"chatcmpl-obj-3",
+			"model":"gpt-4o",
+			"choices":[{"index":0,"message":{"role":"assistant","content":"{\"name\":\"sam\",\"address\":{\"street\":\"a\"}}"} ,"finish_reason":"stop"}]
+		}`)
+	}))
+	defer srv.Close()
+
+	p, _ := New(Config{APIKey: "k", BaseURL: srv.URL})
+	if _, err := p.GenerateObject(context.Background(), object.Request{
+		Model:  "gpt-4o",
+		Prompt: "Describe a person",
+		Schema: schema.FromType(reflect.TypeFor[strictProfile]()).Build(),
+	}); err != nil {
+		t.Fatalf("GenerateObject: %v", err)
+	}
+
+	var body map[string]any
+	if err := json.Unmarshal(gotRaw, &body); err != nil {
+		t.Fatalf("unmarshal request body: %v", err)
+	}
+	got, err := json.Marshal(body["response_format"], json.Deterministic(true))
+	if err != nil {
+		t.Fatalf("marshal response_format: %v", err)
+	}
+	want := `{"json_schema":{"name":"object","schema":{"additionalProperties":false,"properties":{"address":{"additionalProperties":false,"properties":{"street":{"type":"string"},"zip":{"type":"string"}},"required":["street","zip"],"type":"object"},"age":{"type":"integer"},"name":{"type":"string"},"nick":{"type":["string","null"]}},"required":["address","age","name","nick"],"type":"object"},"strict":true},"type":"json_schema"}`
+	if string(got) != want {
+		t.Errorf("response_format =\n%s\nwant\n%s", got, want)
 	}
 }
 
