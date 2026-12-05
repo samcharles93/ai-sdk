@@ -482,9 +482,10 @@ func groqClass() ProviderClass {
 }
 
 func minimaxClass() ProviderClass {
-	// MiniMax is a reference provider not published in the models.dev catalog,
-	// so it resolves only when the operator supplies a model via the runtime
-	// config (for example provider "minimax" with model IDs and its API key);
+	// models.dev does publish minimax, but only as its Anthropic-compatible
+	// entry (@ai-sdk/anthropic at https://api.minimax.io/anthropic/v1), so a
+	// provider that leaves Class and BaseURL blank resolves as "anthropic" and
+	// loses every capability but chat. Callers reach this class by setting both;
 	// see runtime.RegisterClass for the custom pattern this class demonstrates.
 	// Its text generation is OpenAI-compatible, so chat is wired through the
 	// OpenAI-compatible path while image/speech/music/video use the native

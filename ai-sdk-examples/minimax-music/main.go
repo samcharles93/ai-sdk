@@ -34,6 +34,8 @@ func run() error {
 
 	runtime.RegisterBuiltinClasses()
 
+	// Class and BaseURL are not optional here: minimax's catalog entry is the
+	// Anthropic-compatible one, which would resolve to the chat-only class.
 	cfg := runtime.Config{
 		Providers: map[string]runtime.ProviderConfig{
 			"minimax": {
