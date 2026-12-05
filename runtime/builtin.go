@@ -139,6 +139,7 @@ type simpleClass struct {
 	name            string
 	caps            []Capability
 	buildChat       func(apiKey, baseURL string, httpClient *http.Client) (chat.Provider, error)
+	buildEmbed      func(apiKey, baseURL string, httpClient *http.Client) (embed.Provider, error)
 	buildImage      func(apiKey, baseURL string, httpClient *http.Client) (image.Provider, error)
 	buildVideo      func(apiKey, baseURL string, httpClient *http.Client) (video.Provider, error)
 	buildObject     func(apiKey, baseURL string, httpClient *http.Client) (object.Provider, error)
@@ -226,6 +227,13 @@ func (c simpleClass) New(ctx context.Context, cfg ProviderConfig, model ModelInf
 		}
 		set.Chat = p
 	}
+	if c.buildEmbed != nil {
+		p, err := c.buildEmbed(apiKey, baseURL, httpClient)
+		if err != nil {
+			return ProviderSet{}, fmt.Errorf("runtime/%s: %w", c.name, err)
+		}
+		set.Embed = p
+	}
 	if c.buildImage != nil {
 		p, err := c.buildImage(apiKey, baseURL, httpClient)
 		if err != nil {
@@ -294,11 +302,14 @@ func (c simpleClass) New(ctx context.Context, cfg ProviderConfig, model ModelInf
 func openaiClass() ProviderClass {
 	return simpleClass{
 		name: "openai",
-		caps: []Capability{CapabilityChat, CapabilitySpeech, CapabilityTranscribe, CapabilityDecide},
+		caps: []Capability{CapabilityChat, CapabilityEmbed, CapabilitySpeech, CapabilityTranscribe, CapabilityDecide},
 		buildDecide: func(apiKey, baseURL string, httpClient *http.Client) (decide.Provider, error) {
 			return openai.New(openai.Config{APIKey: apiKey, BaseURL: baseURL, HTTPClient: httpClient})
 		},
 		buildChat: func(apiKey, baseURL string, httpClient *http.Client) (chat.Provider, error) {
+			return openai.New(openai.Config{APIKey: apiKey, BaseURL: baseURL, HTTPClient: httpClient})
+		},
+		buildEmbed: func(apiKey, baseURL string, httpClient *http.Client) (embed.Provider, error) {
 			return openai.New(openai.Config{APIKey: apiKey, BaseURL: baseURL, HTTPClient: httpClient})
 		},
 		buildSpeech: func(a speechBuildArgs) (speech.Provider, error) {

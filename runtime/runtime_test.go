@@ -12,6 +12,7 @@ import (
 
 	"github.com/samcharles93/ai-sdk/chat"
 	"github.com/samcharles93/ai-sdk/core"
+	"github.com/samcharles93/ai-sdk/embed"
 	"github.com/samcharles93/ai-sdk/speech"
 	"github.com/samcharles93/ai-sdk/transcribe"
 )
@@ -191,6 +192,55 @@ func TestRuntimeSpeechAndTranscribeWithOpenAIClass(t *testing.T) {
 	}
 	if transcribeResp.Text != "hello world" {
 		t.Fatalf("text = %q", transcribeResp.Text)
+	}
+}
+
+// TestRuntimeEmbedWithOpenAIClass checks the openai class surfaces an
+// embed.Provider and that Runtime.Embed reaches /v1/embeddings with the model
+// resolved from the reference.
+func TestRuntimeEmbedWithOpenAIClass(t *testing.T) {
+	var gotBody struct {
+		Model string   `json:"model"`
+		Input []string `json:"input"`
+	}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/embeddings" {
+			t.Errorf("path = %q, want /v1/embeddings", r.URL.Path)
+		}
+		body, _ := io.ReadAll(r.Body)
+		if err := json.Unmarshal(body, &gotBody); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.1,0.2]}],"model":"text-embedding-3-small","usage":{"prompt_tokens":1,"total_tokens":1}}`)
+	}))
+	defer ts.Close()
+
+	RegisterBuiltinClasses()
+
+	rt := NewRuntime(Config{
+		Providers: map[string]ProviderConfig{
+			"local": {
+				ID:      "local",
+				Class:   "openai",
+				BaseURL: ts.URL,
+				Auth: AuthConfig{
+					Type:   AuthTypeAPIKey,
+					APIKey: "test-key",
+				},
+			},
+		},
+	})
+
+	resp, err := rt.Embed(context.Background(), "local/text-embedding-3-small", embed.Request{Inputs: []string{"hello"}})
+	if err != nil {
+		t.Fatalf("Embed: %v", err)
+	}
+	if len(resp.Embeddings) != 1 || len(resp.Embeddings[0].Vector) != 2 {
+		t.Fatalf("embeddings = %+v, want a single two-dimensional vector", resp.Embeddings)
+	}
+	if gotBody.Model != "text-embedding-3-small" || len(gotBody.Input) != 1 {
+		t.Fatalf("request = %+v, want the resolved model and one input", gotBody)
 	}
 }
 
