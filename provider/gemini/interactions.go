@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/samcharles93/ai-sdk/chat"
+	"github.com/samcharles93/ai-sdk/internal/ctxheaders"
 )
 
 const (
@@ -454,6 +455,7 @@ func (p *Interactions) do(ctx context.Context, method, path string, body any, ac
 	if body != nil {
 		httpReq.Header.Set("Content-Type", "application/json")
 	}
+	ctxheaders.Apply(ctx, httpReq)
 	resp, err := p.client.Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("gemini: do request: %w", errors.Join(err, chat.ErrProviderUnavailable))

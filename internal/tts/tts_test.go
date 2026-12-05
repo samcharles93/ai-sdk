@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/samcharles93/ai-sdk/chat"
 	errx "github.com/samcharles93/ai-sdk/error"
 	"github.com/samcharles93/ai-sdk/speech"
 )
@@ -390,6 +391,62 @@ func TestGenerate_MaxInputChars(t *testing.T) {
 			}
 			if requests != 1 {
 				t.Fatalf("requests = %d, want 1 for an accepted input", requests)
+			}
+		})
+	}
+}
+
+// TestContextHeaders covers chat.WithContextHeaders reaching every request the
+// speech helper builds: generate, stream, and the voices listing.
+func TestContextHeaders(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		call func(ctx context.Context, cfg Config) error
+	}{
+		{
+			name: "generate",
+			body: "audio-bytes",
+			call: func(ctx context.Context, cfg Config) error {
+				_, err := Generate(ctx, cfg, speech.GenerateSpeechRequest{Model: "m", Text: "hi"})
+				return err
+			},
+		},
+		{
+			name: "stream",
+			body: "audio-bytes",
+			call: func(ctx context.Context, cfg Config) error {
+				stream, _, err := Stream(ctx, cfg, speech.GenerateSpeechRequest{Model: "m", Text: "hi"}, StreamFormatAudio)
+				if err != nil {
+					return err
+				}
+				return stream.Close()
+			},
+		},
+		{
+			name: "voices",
+			body: `{"voices":["v1"]}`,
+			call: func(ctx context.Context, cfg Config) error {
+				_, err := ListVoices(ctx, cfg, "m")
+				return err
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var gotHeader http.Header
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotHeader = r.Header.Clone()
+				_, _ = io.WriteString(w, tt.body)
+			}))
+			defer srv.Close()
+
+			ctx := chat.WithContextHeaders(context.Background(), map[string]string{"X-Trace-Id": "trace-1"})
+			if err := tt.call(ctx, testConfig(srv)); err != nil {
+				t.Fatalf("%s: %v", tt.name, err)
+			}
+			if got := gotHeader.Get("X-Trace-Id"); got != "trace-1" {
+				t.Errorf("X-Trace-Id: got %q, want trace-1", got)
 			}
 		})
 	}

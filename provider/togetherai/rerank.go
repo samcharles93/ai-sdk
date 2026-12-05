@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/samcharles93/ai-sdk/internal/ctxheaders"
 	"github.com/samcharles93/ai-sdk/internal/httperr"
 	"github.com/samcharles93/ai-sdk/rerank"
 )
@@ -57,6 +58,7 @@ func (p *Provider) Rerank(ctx context.Context, req rerank.Request) (rerank.Respo
 	if p.apiKey != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+p.apiKey)
 	}
+	ctxheaders.Apply(ctx, httpReq)
 
 	resp, err := p.http.Do(httpReq)
 	if err != nil {

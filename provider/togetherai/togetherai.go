@@ -47,6 +47,7 @@ import (
 	"strings"
 
 	"github.com/samcharles93/ai-sdk/image"
+	"github.com/samcharles93/ai-sdk/internal/ctxheaders"
 	"github.com/samcharles93/ai-sdk/internal/httperr"
 )
 
@@ -178,6 +179,7 @@ func (p *Provider) GenerateImage(ctx context.Context, req image.GenerateImageReq
 	if p.apiKey != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+p.apiKey)
 	}
+	ctxheaders.Apply(ctx, httpReq)
 
 	resp, err := p.http.Do(httpReq)
 	if err != nil {

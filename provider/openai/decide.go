@@ -12,6 +12,7 @@ import (
 
 	"github.com/samcharles93/ai-sdk/chat"
 	"github.com/samcharles93/ai-sdk/decide"
+	"github.com/samcharles93/ai-sdk/internal/ctxheaders"
 	"github.com/samcharles93/ai-sdk/internal/httperr"
 )
 
@@ -78,6 +79,7 @@ func (p *Provider) Decide(ctx context.Context, req decide.Request) (decide.Respo
 	}
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Authorization", "Bearer "+p.apiKey)
+	ctxheaders.Apply(ctx, r)
 	resp, err := p.client.Do(r)
 	if err != nil {
 		return decide.Response{}, fmt.Errorf("openai decisions: %w", err)

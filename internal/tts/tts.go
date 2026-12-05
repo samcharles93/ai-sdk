@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/samcharles93/ai-sdk/chat"
+	"github.com/samcharles93/ai-sdk/internal/ctxheaders"
 	"github.com/samcharles93/ai-sdk/internal/httperr"
 	"github.com/samcharles93/ai-sdk/speech"
 )
@@ -95,6 +96,7 @@ func Generate(ctx context.Context, cfg Config, req speech.GenerateSpeechRequest)
 	httpReq.Header.Set("Authorization", "Bearer "+cfg.APIKey)
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "audio/*")
+	ctxheaders.Apply(ctx, httpReq)
 
 	resp, err := cfg.HTTPClient.Do(httpReq)
 	if err != nil {

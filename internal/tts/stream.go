@@ -12,6 +12,7 @@ import (
 	"net/http"
 
 	"github.com/samcharles93/ai-sdk/chat"
+	"github.com/samcharles93/ai-sdk/internal/ctxheaders"
 	"github.com/samcharles93/ai-sdk/speech"
 )
 
@@ -61,6 +62,7 @@ func Stream(ctx context.Context, cfg Config, req speech.GenerateSpeechRequest, m
 	} else {
 		httpReq.Header.Set("Accept", "audio/*")
 	}
+	ctxheaders.Apply(ctx, httpReq)
 
 	resp, err := cfg.HTTPClient.Do(httpReq)
 	if err != nil {

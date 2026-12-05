@@ -17,6 +17,7 @@ import (
 
 	"github.com/samcharles93/ai-sdk/chat"
 	"github.com/samcharles93/ai-sdk/embed"
+	"github.com/samcharles93/ai-sdk/internal/ctxheaders"
 	"github.com/samcharles93/ai-sdk/internal/httperr"
 	"github.com/samcharles93/ai-sdk/rerank"
 )
@@ -320,6 +321,7 @@ func (p *Provider) doChat(ctx context.Context, body cohereChatRequest) (*http.Re
 	}
 	httpReq.Header.Set("Authorization", "Bearer "+p.apiKey)
 	httpReq.Header.Set("Content-Type", "application/json")
+	ctxheaders.Apply(ctx, httpReq)
 	return p.client.Do(httpReq)
 }
 
@@ -673,6 +675,7 @@ func (p *Provider) Embed(ctx context.Context, req embed.Request) (embed.Response
 	}
 	httpReq.Header.Set("Authorization", "Bearer "+p.apiKey)
 	httpReq.Header.Set("Content-Type", "application/json")
+	ctxheaders.Apply(ctx, httpReq)
 
 	resp, err := p.client.Do(httpReq)
 	if err != nil {
@@ -762,6 +765,7 @@ func (p *Provider) Rerank(ctx context.Context, req rerank.Request) (rerank.Respo
 	}
 	httpReq.Header.Set("Authorization", "Bearer "+p.apiKey)
 	httpReq.Header.Set("Content-Type", "application/json")
+	ctxheaders.Apply(ctx, httpReq)
 
 	resp, err := p.client.Do(httpReq)
 	if err != nil {

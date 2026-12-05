@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/samcharles93/ai-sdk/chat"
+	"github.com/samcharles93/ai-sdk/internal/ctxheaders"
 	"github.com/samcharles93/ai-sdk/internal/httperr"
 )
 
@@ -435,6 +436,7 @@ func (p *Provider) Chat(ctx context.Context, req chat.Request) (chat.Response, e
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "application/json")
+	ctxheaders.Apply(ctx, httpReq)
 
 	resp, err := p.client.Do(httpReq)
 	if err != nil {
@@ -528,6 +530,7 @@ func (p *Provider) ChatStream(ctx context.Context, req chat.Request) (chat.Strea
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "text/event-stream")
+	ctxheaders.Apply(ctx, httpReq)
 
 	resp, err := p.client.Do(httpReq)
 	if err != nil {

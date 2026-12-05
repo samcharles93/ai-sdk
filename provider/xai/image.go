@@ -15,6 +15,7 @@ import (
 
 	"github.com/samcharles93/ai-sdk/chat"
 	"github.com/samcharles93/ai-sdk/image"
+	"github.com/samcharles93/ai-sdk/internal/ctxheaders"
 	"github.com/samcharles93/ai-sdk/internal/httperr"
 )
 
@@ -130,6 +131,7 @@ func (p *Provider) GenerateImage(ctx context.Context, req image.GenerateImageReq
 	httpReq.Header.Set("Authorization", "Bearer "+p.apiKey)
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "application/json")
+	ctxheaders.Apply(ctx, httpReq)
 
 	resp, err := p.client.Do(httpReq)
 	if err != nil {
@@ -252,6 +254,7 @@ func (p *Provider) EditImage(ctx context.Context, req image.EditImageRequest) (i
 	httpReq.Header.Set("Authorization", "Bearer "+p.apiKey)
 	httpReq.Header.Set("Content-Type", writer.FormDataContentType())
 	httpReq.Header.Set("Accept", "application/json")
+	ctxheaders.Apply(ctx, httpReq)
 
 	resp, err := p.client.Do(httpReq)
 	if err != nil {

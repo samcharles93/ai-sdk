@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/samcharles93/ai-sdk/chat"
+	"github.com/samcharles93/ai-sdk/internal/ctxheaders"
 	"github.com/samcharles93/ai-sdk/internal/httperr"
 	"github.com/samcharles93/ai-sdk/object"
 )
@@ -176,11 +177,7 @@ func (p *Provider) newHTTPRequest(ctx context.Context, body map[string]any, stre
 	} else {
 		request.Header.Set("Accept", "application/json")
 	}
-	if headers, ok := chat.ContextHeaders(ctx); ok {
-		for key, value := range headers {
-			request.Header.Set(key, value)
-		}
-	}
+	ctxheaders.Apply(ctx, request)
 	return request, nil
 }
 

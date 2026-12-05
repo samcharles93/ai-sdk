@@ -1377,3 +1377,39 @@ func TestChat_AdaptiveThinking_DropsTemperatureRegardlessOfThinkingState(t *test
 
 // guard against accidental import of fmt only
 var _ = fmt.Sprintf
+
+// TestChat_ContextHeaders covers chat.WithContextHeaders: a caller header must
+// reach the outbound request, and win over the provider's own value for the
+// same name.
+func TestChat_ContextHeaders(t *testing.T) {
+	var gotHeader http.Header
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHeader = r.Header.Clone()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{
+			"id":"msg_test","model":"claude-sonnet-4-20250514","role":"assistant",
+			"content":[{"type":"text","text":"ok"}],
+			"stop_reason":"end_turn",
+			"usage":{"input_tokens":5,"output_tokens":1}
+		}`)
+	}))
+	defer srv.Close()
+
+	p, _ := New(Config{APIKey: "k", BaseURL: srv.URL})
+	ctx := chat.WithContextHeaders(context.Background(), map[string]string{
+		"X-Trace-Id": "trace-1",
+		"x-api-key":  "caller-key",
+	})
+	if _, err := p.Chat(ctx, chat.Request{
+		Model:    "claude-sonnet-4-20250514",
+		Messages: []chat.Message{{Role: chat.RoleUser, Content: "hi"}},
+	}); err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+	if got := gotHeader.Get("X-Trace-Id"); got != "trace-1" {
+		t.Errorf("X-Trace-Id: got %q, want trace-1", got)
+	}
+	if got := gotHeader.Get("x-api-key"); got != "caller-key" {
+		t.Errorf("x-api-key: got %q, want caller-key", got)
+	}
+}

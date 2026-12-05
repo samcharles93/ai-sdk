@@ -15,6 +15,7 @@ import (
 
 	"github.com/samcharles93/ai-sdk/chat"
 	"github.com/samcharles93/ai-sdk/decide"
+	"github.com/samcharles93/ai-sdk/internal/ctxheaders"
 	"github.com/samcharles93/ai-sdk/internal/httperr"
 )
 
@@ -78,6 +79,7 @@ func (p *Provider) request(ctx context.Context, method, path string, body []byte
 	if body != nil {
 		r.Header.Set("Content-Type", "application/json")
 	}
+	ctxheaders.Apply(ctx, r)
 	resp, err := p.client.Do(r)
 	if err != nil {
 		return fmt.Errorf("systemone: %w", err)
