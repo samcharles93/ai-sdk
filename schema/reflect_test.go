@@ -20,6 +20,7 @@ func TestFromType_BasicFields(t *testing.T) {
 	type In struct {
 		Name  string  `json:"name"`
 		Count int     `json:"count,omitempty"`
+		Zero  int     `json:"zero,omitzero"`
 		Rate  float64 `json:"rate"`
 		OK    bool    `json:"ok"`
 	}
@@ -57,6 +58,9 @@ func TestFromType_BasicFields(t *testing.T) {
 	}
 	if reqSet["count"] {
 		t.Errorf("count should not be required (omitempty): %v", required)
+	}
+	if reqSet["zero"] {
+		t.Errorf("zero should not be required (omitzero): %v", required)
 	}
 }
 

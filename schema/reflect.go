@@ -16,11 +16,11 @@ import (
 //
 //	jsonschema:"description=what this field is,enum=a|b|c"
 //
-// A field is required unless its `json` tag carries `omitempty` or the
-// field's Go type is a pointer. Anonymous (embedded) struct fields are
-// flattened into the parent object, matching how encoding/json treats
-// them. Self-referencing types are cut off at the point of recursion to
-// avoid an infinite schema.
+// A field is required unless its `json` tag carries `omitempty` or
+// `omitzero`, or the field's Go type is a pointer. Anonymous (embedded)
+// struct fields are flattened into the parent object, matching how
+// encoding/json treats them. Self-referencing types are cut off at the
+// point of recursion to avoid an infinite schema.
 func FromType(t reflect.Type) *JSONSchema {
 	return fromType(t, map[reflect.Type]bool{})
 }
@@ -113,7 +113,7 @@ func structSchema(t reflect.Type, visiting map[reflect.Type]bool) *JSONSchema {
 
 		obj.addProperty(name, fieldSchema.schema)
 
-		if !opts["omitempty"] && !nullable {
+		if !opts["omitempty"] && !opts["omitzero"] && !nullable {
 			required = append(required, name)
 		}
 	}
