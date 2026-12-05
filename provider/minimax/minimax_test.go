@@ -234,6 +234,24 @@ func TestGenerateVideo_TimesOut(t *testing.T) {
 	}
 }
 
+func TestGenerateVideo_NegativePollInterval(t *testing.T) {
+	api := &fakeAPI{t: t, taskID: "task-1", queryResponses: []string{
+		`{"task":{"id":"task-1","status":"running"}}`,
+	}}
+	p := newTestClient(t, api)
+
+	// A negative interval must not reach time.NewTicker, which panics on a
+	// non-positive duration; it falls back to the default and the poll
+	// deadline expires instead.
+	_, err := p.GenerateVideo(context.Background(), video.GenerateVideoRequest{
+		Prompt:          "a cat",
+		ProviderOptions: providerOptions(-1, 1),
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("error = %v, want the poll deadline exceeded", err)
+	}
+}
+
 func TestGenerateVideo_RejectsNonTextToVideo(t *testing.T) {
 	p := newTestClient(t, &fakeAPI{t: t})
 	_, err := p.GenerateVideo(context.Background(), video.GenerateVideoRequest{

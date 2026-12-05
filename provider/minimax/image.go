@@ -39,9 +39,9 @@ func (p *Provider) GenerateImage(ctx context.Context, req image.GenerateImageReq
 	if model == "" {
 		model = defaultImageModel
 	}
-	ratio := req.AspectRatio
+	ratio := opts.AspectRatio
 	if ratio == "" {
-		ratio = opts.AspectRatio
+		ratio = req.AspectRatio
 	}
 	if ratio == "" {
 		ratio = "16:9"
@@ -68,11 +68,11 @@ func (p *Provider) GenerateImage(ctx context.Context, req image.GenerateImageReq
 		return image.GenerateImageResponse{}, err
 	}
 	if out.BaseResp != nil && out.BaseResp.StatusCode != 0 && out.BaseResp.StatusCode != http.StatusOK {
-		return image.GenerateImageResponse{}, fmt.Errorf("minimax: image generation failed: %s", out.BaseResp.StatusMsg)
+		return image.GenerateImageResponse{}, fmt.Errorf("minimax: image generation failed: %s: %w", out.BaseResp.StatusMsg, image.ErrProviderUnavailable)
 	}
 	b64s := out.images()
 	if len(b64s) == 0 {
-		return image.GenerateImageResponse{}, fmt.Errorf("minimax: image generation returned no image")
+		return image.GenerateImageResponse{}, fmt.Errorf("minimax: image generation returned no image: %w", image.ErrProviderUnavailable)
 	}
 
 	resp := image.GenerateImageResponse{}

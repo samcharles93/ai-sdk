@@ -65,14 +65,14 @@ func (p *Provider) GenerateMusic(ctx context.Context, req music.GenerateMusicReq
 		return music.GenerateMusicResponse{}, err
 	}
 	if out.BaseResp != nil && out.BaseResp.StatusCode != 0 {
-		return music.GenerateMusicResponse{}, fmt.Errorf("minimax: music generation failed: %s", out.BaseResp.StatusMsg)
+		return music.GenerateMusicResponse{}, fmt.Errorf("minimax: music generation failed: %s: %w", out.BaseResp.StatusMsg, music.ErrProviderUnavailable)
 	}
 	if out.Data == nil || out.Data.Audio == "" {
-		return music.GenerateMusicResponse{}, fmt.Errorf("minimax: music generation returned no audio")
+		return music.GenerateMusicResponse{}, fmt.Errorf("minimax: music generation returned no audio: %w", music.ErrProviderUnavailable)
 	}
 	// The sync endpoint returns status 2 (complete); 1 means still synthesising.
 	if out.Data.Status != 0 && out.Data.Status != 2 {
-		return music.GenerateMusicResponse{}, fmt.Errorf("minimax: music generation not complete (status %d)", out.Data.Status)
+		return music.GenerateMusicResponse{}, fmt.Errorf("minimax: music generation not complete (status %d): %w", out.Data.Status, music.ErrProviderUnavailable)
 	}
 	audio, err := hex.DecodeString(out.Data.Audio)
 	if err != nil {
