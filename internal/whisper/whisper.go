@@ -36,7 +36,6 @@ type wireTranscriptionResponse struct {
 	Language string                     `json:"language,omitempty"`
 	Duration float64                    `json:"duration,omitzero"`
 	Segments []wireTranscriptionSegment `json:"segments,omitempty"`
-	Words    []wireTranscriptionWord    `json:"words,omitempty"`
 }
 
 type wireTranscriptionSegment struct {
@@ -50,12 +49,6 @@ type wireTranscriptionSegment struct {
 	AvgLogprob       float64 `json:"avg_logprob,omitzero"`
 	CompressionRatio float64 `json:"compression_ratio,omitzero"`
 	NoSpeechProb     float64 `json:"no_speech_prob,omitzero"`
-}
-
-type wireTranscriptionWord struct {
-	Word  string  `json:"word"`
-	Start float64 `json:"start"`
-	End   float64 `json:"end"`
 }
 
 // --- config --------------------------------------------------------------
@@ -157,6 +150,14 @@ func Transcribe(ctx context.Context, cfg Config, req transcribe.TranscribeReques
 	return out, nil
 }
 
+// formOptions are the provider-specific settings read from
+// transcribe.TranscribeRequest.ProviderOptions[cfg.Provider].
+type formOptions struct {
+	ResponseFormat         string   `json:"response_format,omitempty"`
+	TimestampGranularities []string `json:"timestamp_granularities,omitempty"`
+	Include                []string `json:"include,omitempty"`
+}
+
 // buildForm constructs the multipart form data for a transcription request.
 // It writes the standard Whisper fields (model, language, prompt, temperature,
 // response_format, timestamp_granularities[]) plus the provider-specific
@@ -180,39 +181,27 @@ func buildForm(cfg Config, req transcribe.TranscribeRequest) (*bytes.Buffer, str
 	}
 
 	// Parse provider options.
-	var responseFormat string
-	var timestampGranularities []string
-	var includeFields []string
-
-	if opts, ok := req.ProviderOptions[cfg.Provider].(map[string]any); ok {
-		if v, ok := opts["response_format"].(string); ok && v != "" {
-			responseFormat = v
-		}
-		if tg, ok := opts["timestamp_granularities"].([]any); ok && len(tg) > 0 {
-			for _, g := range tg {
-				if s, ok := g.(string); ok {
-					timestampGranularities = append(timestampGranularities, s)
-				}
-			}
-		}
-		if cfg.IncludeFields {
-			if inc, ok := opts["include"].([]any); ok && len(inc) > 0 {
-				for _, i := range inc {
-					if s, ok := i.(string); ok {
-						includeFields = append(includeFields, s)
-					}
-				}
-			}
-		}
+	opts, err := chat.ProviderOptionsFor[formOptions](req.ProviderOptions, cfg.Provider)
+	if err != nil {
+		return nil, "", fmt.Errorf("%s: parse transcription provider options: %w", cfg.Provider, err)
 	}
 
-	// Response format: prefer verbose_json for newer models.
+	// Response format: prefer verbose_json for newer models. The response
+	// decoder only reads JSON bodies, so refuse the plain text and subtitle
+	// formats here rather than failing to decode them after the call.
+	responseFormat := opts.ResponseFormat
 	if responseFormat == "" {
 		responseFormat = "verbose_json"
+	}
+	switch responseFormat {
+	case "json", "verbose_json":
+	default:
+		return nil, "", fmt.Errorf("%s: response_format %q is not supported: %w", cfg.Provider, responseFormat, transcribe.ErrInvalidRequest)
 	}
 	_ = writer.WriteField("response_format", responseFormat)
 
 	// Timestamp granularities: default to segment.
+	timestampGranularities := opts.TimestampGranularities
 	if len(timestampGranularities) == 0 {
 		timestampGranularities = []string{"segment"}
 	}
@@ -221,8 +210,10 @@ func buildForm(cfg Config, req transcribe.TranscribeRequest) (*bytes.Buffer, str
 	}
 
 	// Include fields if the provider opts in.
-	for _, inc := range includeFields {
-		_ = writer.WriteField("include[]", inc)
+	if cfg.IncludeFields {
+		for _, inc := range opts.Include {
+			_ = writer.WriteField("include[]", inc)
+		}
 	}
 
 	// Determine file extension and content type from audio data.
