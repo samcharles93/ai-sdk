@@ -709,9 +709,11 @@ func (p *Provider) Embed(ctx context.Context, req embed.Request) (embed.Response
 			TotalTokens:  wr.Usage.TotalTokens,
 		},
 	}
-	for _, d := range wr.Data {
-		out.Embeddings[d.Index] = embed.Embedding{
-			Index:  d.Index,
+	// Assign positionally: a response index can be sparse or out of range, and
+	// the batch position is what the caller's inputs map to.
+	for i, d := range wr.Data {
+		out.Embeddings[i] = embed.Embedding{
+			Index:  i,
 			Vector: d.Embedding,
 		}
 	}
