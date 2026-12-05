@@ -172,8 +172,9 @@ func (p *Provider) GenerateImage(ctx context.Context, req image.GenerateImageReq
 }
 
 // EditImage edits one or more existing images using xAI's image edits API.
-// The source image (and optional mask) are sent as multipart file parts; it
-// satisfies image.Editor.
+// The source image (and optional mask) are sent as multipart file parts, so
+// both must carry inline Data; a URL-only source is rejected. It satisfies
+// image.Editor.
 func (p *Provider) EditImage(ctx context.Context, req image.EditImageRequest) (image.EditImageResponse, error) {
 	if req.Model == "" {
 		return image.EditImageResponse{}, fmt.Errorf("xai: model is required: %w", image.ErrInvalidRequest)
@@ -181,8 +182,14 @@ func (p *Provider) EditImage(ctx context.Context, req image.EditImageRequest) (i
 	if req.Prompt == "" {
 		return image.EditImageResponse{}, fmt.Errorf("xai: prompt is required: %w", image.ErrInvalidRequest)
 	}
-	if len(req.Image.Data) == 0 && req.Image.URL == "" {
+	if len(req.Image.Data) == 0 {
+		if req.Image.URL != "" {
+			return image.EditImageResponse{}, fmt.Errorf("xai: image URL is not supported, inline image data is required: %w", image.ErrInvalidRequest)
+		}
 		return image.EditImageResponse{}, fmt.Errorf("xai: source image is required: %w", image.ErrInvalidRequest)
+	}
+	if len(req.Mask.Data) == 0 && req.Mask.URL != "" {
+		return image.EditImageResponse{}, fmt.Errorf("xai: mask URL is not supported, inline mask data is required: %w", image.ErrInvalidRequest)
 	}
 
 	opts, err := image.ProviderOptionsFor[ImageOptions](req.ProviderOptions, "xai")

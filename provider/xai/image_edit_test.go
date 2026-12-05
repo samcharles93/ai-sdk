@@ -120,6 +120,50 @@ func TestEditImage_ErrorMapping(t *testing.T) {
 	}
 }
 
+func TestEditImage_URLSourceRejected(t *testing.T) {
+	cases := []struct {
+		name string
+		req  image.EditImageRequest
+	}{
+		{
+			name: "image_url",
+			req: image.EditImageRequest{
+				Model:  "m",
+				Prompt: "x",
+				Image:  image.EditImageSource{URL: "https://example.com/in.png"},
+			},
+		},
+		{
+			name: "mask_url",
+			req: image.EditImageRequest{
+				Model:  "m",
+				Prompt: "x",
+				Image:  image.EditImageSource{Data: []byte("data")},
+				Mask:   image.EditImageSource{URL: "https://example.com/mask.png"},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				called = true
+			}))
+			defer srv.Close()
+
+			p, _ := New(Config{APIKey: "k", BaseURL: srv.URL})
+			_, err := p.EditImage(context.Background(), tc.req)
+			if !errors.Is(err, image.ErrInvalidRequest) {
+				t.Errorf("errors.Is(%v, ErrInvalidRequest) = false, want true", err)
+			}
+			if called {
+				t.Error("request reached the server, want rejection before encoding")
+			}
+		})
+	}
+}
+
 func TestEditImage_Validation(t *testing.T) {
 	p, _ := New(Config{APIKey: "k", BaseURL: "https://api.x.ai"})
 
