@@ -38,11 +38,11 @@ const streamBufferSize = 64
 //   - Usage and FinishReason are futures that block until the producer
 //     completes; they return any terminal error from the run.
 //
-// This shape integrates directly with goroutine + channel transports
-// such as DirectTransport in ui/chat — adapters can range over
-// FullStream and translate [StreamPart]s into their wire vocabulary.
+// The shape integrates with any goroutine + channel transport: an
+// adapter ranges over FullStream and translates [StreamPart]s into its
+// own wire vocabulary.
 //
-// Cancellation: the producer respects ctx — when ctx is cancelled an
+// Cancellation: the producer respects ctx. When ctx is cancelled an
 // abort event is emitted and the channels close. Callers should still
 // drain FullStream until close to release the producer.
 func StreamText(ctx context.Context, provider chat.Provider, opts GenerateOptions) (StreamResult, error) {
@@ -108,8 +108,27 @@ func StreamText(ctx context.Context, provider chat.Provider, opts GenerateOption
 			if err := ctx.Err(); err != nil {
 				runErr = fmt.Errorf("%w: %w", ErrAborted, err)
 				finalReason = FinishReasonError
-				_ = emit(StreamPart{Type: StreamPartAbort, Error: runErr})
+				// emit races its send against the closed ctx.Done(), so it
+				// loses the abort part about half the time. Send directly; a
+				// full buffer still drops it rather than stalling the close.
+				select {
+				case src <- StreamPart{Type: StreamPartAbort, Error: runErr}:
+				default:
+				}
 				return
+			}
+
+			if stepNum > 0 && opts.OnStep != nil {
+				next, err := opts.OnStep(ctx, messages)
+				if err != nil {
+					runErr = err
+					finalReason = FinishReasonError
+					_ = emit(StreamPart{Type: StreamPartError, Error: err})
+					return
+				}
+				if next != nil {
+					messages = next
+				}
 			}
 
 			if !emit(StreamPart{Type: StreamPartStartStep}) {

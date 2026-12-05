@@ -178,3 +178,32 @@ func TestStreamTextAbortWrapsCauseMidStream(t *testing.T) {
 		t.Errorf("errors.Is(err, context.Canceled) = false, want true — the cause is formatted in, not wrapped (err: %v)", e)
 	}
 }
+
+// TestStreamTextAbortPartDelivered pins that a cancelled run always delivers
+// StreamPartAbort. On a cancelled context the producer's send and its
+// ctx.Done() case are both ready, so leaving delivery to that select hands the
+// part to the consumer about half the time.
+func TestStreamTextAbortPartDelivered(t *testing.T) {
+	for i := range 50 {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		p := &fakeProvider{streamScript: [][]chat.Chunk{{{Delta: "x", Done: true, FinishReason: "stop"}}}}
+		r, err := StreamText(ctx, p, GenerateOptions{Model: "m", Prompt: "x"})
+		if err != nil {
+			t.Fatalf("StreamText: %v", err)
+		}
+		var aborts int
+		for part := range r.FullStream {
+			if part.Type != StreamPartAbort {
+				continue
+			}
+			aborts++
+			if !errors.Is(part.Error, ErrAborted) || !errors.Is(part.Error, context.Canceled) {
+				t.Fatalf("abort part error = %v, want ErrAborted wrapping context.Canceled", part.Error)
+			}
+		}
+		if aborts != 1 {
+			t.Fatalf("run %d: abort parts = %d, want 1", i, aborts)
+		}
+	}
+}
