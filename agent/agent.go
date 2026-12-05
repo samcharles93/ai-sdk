@@ -61,8 +61,8 @@ type Agent struct {
 // channel when the run completes.
 //
 // The returned channel is unbuffered. The agent goroutine respects ctx
-// cancellation — when ctx is cancelled, an [EventAbort] is emitted and
-// the channel closes.
+// cancellation: an [EventAbort] is delivered when the caller is still
+// reading, and the channel closes either way.
 func (a *Agent) Run(ctx context.Context, prompt string) (<-chan StreamEvent, error) {
 	if a.Provider == nil {
 		return nil, fmt.Errorf("agent: no provider configured")
@@ -98,10 +98,7 @@ func (a *Agent) run(ctx context.Context, full <-chan core.StreamPart, out chan<-
 	for {
 		select {
 		case <-ctx.Done():
-			out <- StreamEvent{
-				Type:  EventAbort,
-				Error: fmt.Errorf("agent: context cancelled: %w", ctx.Err()),
-			}
+			abort(ctx, full, out)
 			return
 		case part, ok := <-full:
 			if !ok {
@@ -114,13 +111,26 @@ func (a *Agent) run(ctx context.Context, full <-chan core.StreamPart, out chan<-
 			select {
 			case out <- ev:
 			case <-ctx.Done():
-				out <- StreamEvent{
-					Type:  EventAbort,
-					Error: fmt.Errorf("agent: context cancelled: %w", ctx.Err()),
-				}
+				abort(ctx, full, out)
 				return
 			}
 		}
+	}
+}
+
+// abort reports the cancellation and releases the stream. The event is
+// sent without waiting, because a caller that cancelled ctx and stopped
+// reading would otherwise pin this goroutine forever. The remaining parts
+// are drained so core's producer and tee goroutines can exit.
+func abort(ctx context.Context, full <-chan core.StreamPart, out chan<- StreamEvent) {
+	select {
+	case out <- StreamEvent{
+		Type:  EventAbort,
+		Error: fmt.Errorf("agent: context cancelled: %w", ctx.Err()),
+	}:
+	default:
+	}
+	for range full {
 	}
 }
 
