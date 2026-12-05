@@ -351,6 +351,42 @@ func TestEmbed(t *testing.T) {
 	}
 }
 
+func TestEmbed_OutOfRangeIndex(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{
+			"object":"list",
+			"data":[
+				{"object":"embedding","index":7,"embedding":[0.1,0.2]},
+				{"object":"embedding","index":-1,"embedding":[0.3,0.4]}
+			],
+			"model":"text-embedding-ada-002",
+			"usage":{"prompt_tokens":2,"total_tokens":2}
+		}`)
+	}))
+	defer srv.Close()
+
+	p, err := New(Config{APIKey: "k", Endpoint: srv.URL, Deployment: "emb-dep"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := p.Embed(context.Background(), embed.Request{
+		Model:  "text-embedding-ada-002",
+		Inputs: []string{"hello", "world"},
+	})
+	if err != nil {
+		t.Fatalf("Embed: %v", err)
+	}
+	if len(resp.Embeddings) != 2 {
+		t.Fatalf("expected 2 embeddings, got %d", len(resp.Embeddings))
+	}
+	for i := range resp.Embeddings {
+		if resp.Embeddings[i].Index != i {
+			t.Errorf("embedding %d Index = %d, want %d", i, resp.Embeddings[i].Index, i)
+		}
+	}
+}
+
 func TestImage_GenerateImage(t *testing.T) {
 	var gotURL, gotAuth string
 	var gotBody map[string]any
