@@ -22,5 +22,10 @@ Gemini chat has two transports: `gemini` (generateContent) and
 Catalog Google providers use `gemini-interactions` because Gemini 3.x and
 later need thought signatures replayed on tool turns. Interactions requests
 send `store: false`; long decode is opt-in via the `background` provider
-option (stored, then deleted after reading or cancelling). Without it,
-MaxTokens above 65,536 is clamped with a warning.
+option (stored, then deleted after reading or cancelling) or `continuation`
+(foreground hops chained from the returned token). Without either, MaxTokens
+above 65,536 is clamped with a warning. Server-side tools (`google_search`,
+`code_execution`, `url_context`, `google_maps`, `file_search`, `computer_use`)
+and managed agents ride through `InteractionsOptions.BuiltinTools` and `.Agent`
+as wire objects; grounding citations come back under the `gemini:citations`
+ProviderMetadata key.

@@ -28,16 +28,24 @@ const (
 	maxForegroundOutputTokens = 65536
 	defaultPollInterval       = 2 * time.Second
 	maxStreamReconnects       = 3
+	// maxContinuationHops bounds how many foreground long-decode hops one
+	// request chains, so a misconfigured MaxTokens cannot run forever.
+	maxContinuationHops = 16
 )
 
 // Interactions implements chat.Provider over the Gemini Interactions API.
 //
 // Requests are stateless: the full history is sent as steps with store
 // disabled, and model steps are replayed verbatim through message provider
-// options so thought signatures survive. Long decode is opt-in through the
-// "background" provider option, which runs a stored background interaction
-// that is deleted once its result has been read. Without it, MaxTokens is
+// options so thought signatures survive. Long decode is opt-in: the
+// "background" provider option runs a stored background interaction that is
+// deleted once its result has been read, and "continuation" chains foreground
+// hops from the returned continuation token. Without either, MaxTokens is
 // clamped to the 65,536 foreground limit with a warning.
+//
+// Grounding citations are returned under the "gemini:citations" key of
+// ProviderMetadata. Generated audio and video arrive as file parts, because
+// chat.Parts has no audio or video kind.
 type Interactions struct {
 	apiKey       string
 	baseURL      string
@@ -64,6 +72,12 @@ type InteractionsOptions struct {
 	// Background runs the request as a stored background interaction,
 	// required for long decode (max_output_tokens above 65,536).
 	Background bool `json:"background,omitzero"`
+	// Continuation runs a foreground long decode by chaining hops from the
+	// returned continuation token until the interaction finishes.
+	Continuation bool `json:"continuation,omitzero"`
+	// Agent names a managed agent (for example "deep-research-preview-04-2026")
+	// instead of a model. Most agents need Background.
+	Agent string `json:"agent,omitempty"`
 	// ThinkingLevel controls the reasoning effort: "minimal", "low",
 	// "medium", "high", "xhigh".
 	ThinkingLevel string `json:"thinking_level,omitempty"`
@@ -71,15 +85,31 @@ type InteractionsOptions struct {
 	ThinkingSummaries string `json:"thinking_summaries,omitempty"`
 	// ReasoningEffort is an alias for ThinkingLevel for provider neutrality.
 	ReasoningEffort string `json:"reasoning_effort,omitempty"`
-	// GoogleSearch enables the built-in Google Search grounding tool.
-	GoogleSearch bool `json:"google_search,omitzero"`
-	// CodeExecution enables the built-in Python code execution tool.
-	CodeExecution bool `json:"code_execution,omitzero"`
-	// URLContext enables the built-in URL retrieval context tool.
-	URLContext bool `json:"url_context,omitzero"`
+	// BuiltinTools declares server-side tools as wire objects, for example
+	// {"type": "google_search"}, {"type": "code_execution"},
+	// {"type": "url_context"} or {"type": "google_maps", "latitude": ...}.
+	BuiltinTools []map[string]any `json:"builtin_tools,omitempty"`
 	// ResponseFormat enables structured output (e.g. JSON schema).
 	ResponseFormat any `json:"response_format,omitempty"`
 }
+
+// Citation is a source the model attributed part of its answer to. Responses
+// and chunks carry them under the "gemini:citations" key of ProviderMetadata.
+// Grounding tools (google_search, url_context, google_maps, file_search) fill
+// StartIndex and EndIndex with byte offsets into the text part they annotate.
+type Citation struct {
+	Type        string `json:"type,omitempty"`
+	URL         string `json:"url,omitempty"`
+	Title       string `json:"title,omitempty"`
+	DocumentURI string `json:"document_uri,omitempty"`
+	FileName    string `json:"file_name,omitempty"`
+	PageNumber  int    `json:"page_number,omitempty"`
+	StartIndex  int    `json:"start_index,omitempty"`
+	EndIndex    int    `json:"end_index,omitempty"`
+}
+
+// citationsKey is the ProviderMetadata key holding a response's []Citation.
+const citationsKey = "gemini:citations"
 
 // interactionsMessageOptions is the message provider-options bucket "gemini"
 // carrying the model steps of an assistant turn for verbatim replay.
@@ -90,11 +120,12 @@ type interactionsMessageOptions struct {
 // --- wire types -------------------------------------------------------------
 
 type ixContent struct {
-	Type     string `json:"type"`
-	Text     string `json:"text,omitempty"`
-	Data     string `json:"data,omitempty"`
-	MimeType string `json:"mime_type,omitempty"`
-	URI      string `json:"uri,omitempty"`
+	Type        string     `json:"type"`
+	Text        string     `json:"text,omitempty"`
+	Data        string     `json:"data,omitempty"`
+	MimeType    string     `json:"mime_type,omitempty"`
+	URI         string     `json:"uri,omitempty"`
+	Annotations []Citation `json:"annotations,omitempty"`
 }
 
 type ixStep struct {
@@ -126,40 +157,56 @@ func (u *ixUsage) toUsage() chat.Usage {
 	}
 }
 
+// add folds one hop's usage into a running total across continuation hops.
+func (u *ixUsage) add(v *ixUsage) {
+	if v == nil {
+		return
+	}
+	u.TotalInputTokens += v.TotalInputTokens
+	u.TotalOutputTokens += v.TotalOutputTokens
+	u.TotalThoughtTokens += v.TotalThoughtTokens
+	u.TotalCachedTokens += v.TotalCachedTokens
+	u.TotalTokens += v.TotalTokens
+}
+
 type ixError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }
 
 type ixInteraction struct {
-	ID     string           `json:"id"`
-	Status string           `json:"status"`
-	Steps  []jsontext.Value `json:"steps"`
-	Usage  *ixUsage         `json:"usage"`
-	Errors []ixError        `json:"errors"`
+	ID                string           `json:"id"`
+	Status            string           `json:"status"`
+	Steps             []jsontext.Value `json:"steps"`
+	Usage             *ixUsage         `json:"usage"`
+	Errors            []ixError        `json:"errors"`
+	ContinuationToken string           `json:"continuation_token"`
 }
 
 type ixEvent struct {
-	EventType     string         `json:"event_type"`
-	EventID       string         `json:"event_id"`
-	Index         int            `json:"index"`
-	Step          *ixStep        `json:"step"`
-	Delta         jsontext.Value `json:"delta"`
-	Interaction   *ixInteraction `json:"interaction"`
-	InteractionID string         `json:"interaction_id"`
-	Status        string         `json:"status"`
-	Error         *ixError       `json:"error"`
-	Usage         *ixUsage       `json:"usage,omitempty"`
+	EventType         string         `json:"event_type"`
+	EventID           string         `json:"event_id"`
+	Index             int            `json:"index"`
+	Step              *ixStep        `json:"step"`
+	Delta             jsontext.Value `json:"delta"`
+	Interaction       *ixInteraction `json:"interaction"`
+	InteractionID     string         `json:"interaction_id"`
+	Status            string         `json:"status"`
+	Error             *ixError       `json:"error"`
+	Usage             *ixUsage       `json:"usage,omitempty"`
+	ContinuationToken string         `json:"continuation_token,omitempty"`
 }
 
 type ixDelta struct {
-	Type      string     `json:"type"`
-	Text      string     `json:"text"`
-	Signature string     `json:"signature"`
-	Arguments string     `json:"arguments"`
-	Content   *ixContent `json:"content"`
-	Data      string     `json:"data"`
-	MimeType  string     `json:"mime_type"`
+	Type        string     `json:"type"`
+	Text        string     `json:"text"`
+	Signature   string     `json:"signature"`
+	Arguments   string     `json:"arguments"`
+	Content     *ixContent `json:"content"`
+	Data        string     `json:"data"`
+	MimeType    string     `json:"mime_type"`
+	URI         string     `json:"uri"`
+	Annotations []Citation `json:"annotations"`
 }
 
 // --- request ----------------------------------------------------------------
@@ -268,10 +315,10 @@ func extractThoughtSignature(meta map[string]any) string {
 	return sig
 }
 
-func (p *Interactions) buildBody(req chat.Request, stream bool) (map[string]any, []chat.Warning, error) {
+func (p *Interactions) buildBody(req chat.Request, stream bool) (map[string]any, InteractionsOptions, []chat.Warning, error) {
 	opts, err := chat.ProviderOptionsFor[InteractionsOptions](req.ProviderOptions, "gemini")
 	if err != nil {
-		return nil, nil, err
+		return nil, opts, nil, err
 	}
 
 	var system []string
@@ -289,7 +336,7 @@ func (p *Interactions) buildBody(req chat.Request, stream bool) (map[string]any,
 			}
 			steps, err := assistantSteps(m)
 			if err != nil {
-				return nil, nil, err
+				return nil, opts, nil, err
 			}
 			if len(m.ToolCalls) == 0 {
 				// Replayed steps carry the call IDs a later tool result must
@@ -329,7 +376,15 @@ func (p *Interactions) buildBody(req chat.Request, stream bool) (map[string]any,
 		}
 	}
 
-	body := map[string]any{"model": req.Model, "input": input, "store": false}
+	body := map[string]any{"input": input, "store": false}
+	switch {
+	case opts.Agent != "":
+		body["agent"] = opts.Agent
+	case strings.TrimSpace(req.Model) != "":
+		body["model"] = req.Model
+	default:
+		return nil, opts, nil, fmt.Errorf("gemini: model or agent is required: %w", chat.ErrInvalidRequest)
+	}
 	if stream {
 		body["stream"] = true
 	}
@@ -337,16 +392,7 @@ func (p *Interactions) buildBody(req chat.Request, stream bool) (map[string]any,
 		body["system_instruction"] = strings.Join(system, "\n")
 	}
 
-	var tools []map[string]any
-	if opts.GoogleSearch {
-		tools = append(tools, map[string]any{"type": "google_search"})
-	}
-	if opts.CodeExecution {
-		tools = append(tools, map[string]any{"type": "code_execution"})
-	}
-	if opts.URLContext {
-		tools = append(tools, map[string]any{"type": "url_context"})
-	}
+	tools := append([]map[string]any(nil), opts.BuiltinTools...)
 	for _, t := range req.Tools {
 		tool := map[string]any{"type": "function", "name": t.Name}
 		if t.Description != "" {
@@ -369,11 +415,11 @@ func (p *Interactions) buildBody(req chat.Request, stream bool) (map[string]any,
 	if opts.Background {
 		body["background"] = true
 		body["store"] = true
-	} else if maxTokens > maxForegroundOutputTokens {
+	} else if maxTokens > maxForegroundOutputTokens && !opts.Continuation {
 		maxTokens = maxForegroundOutputTokens
 		warnings = append(warnings, chat.Warning{
 			Type:    "clamped-option",
-			Message: fmt.Sprintf("gemini: max_output_tokens %d clamped to %d; set provider option background for long decode", req.MaxTokens, maxForegroundOutputTokens),
+			Message: fmt.Sprintf("gemini: max_output_tokens %d clamped to %d per hop; set provider option continuation or background for long decode", req.MaxTokens, maxForegroundOutputTokens),
 		})
 	}
 	gen := map[string]any{}
@@ -409,25 +455,22 @@ func (p *Interactions) buildBody(req chat.Request, stream bool) (map[string]any,
 			gen["tool_choice"] = "any"
 		case chat.ToolChoiceTool:
 			if req.ToolChoice.Name == "" {
-				return nil, nil, fmt.Errorf("ToolChoiceTool requires Name: %w", chat.ErrInvalidRequest)
+				return nil, opts, nil, fmt.Errorf("ToolChoiceTool requires Name: %w", chat.ErrInvalidRequest)
 			}
 			gen["tool_choice"] = map[string]any{
 				"allowed_tools": map[string]any{"mode": "any", "tools": []string{req.ToolChoice.Name}},
 			}
 		default:
-			return nil, nil, fmt.Errorf("unknown ToolChoice type %q: %w", req.ToolChoice.Type, chat.ErrInvalidRequest)
+			return nil, opts, nil, fmt.Errorf("unknown ToolChoice type %q: %w", req.ToolChoice.Type, chat.ErrInvalidRequest)
 		}
 	}
 	if len(gen) > 0 {
 		body["generation_config"] = gen
 	}
-	return body, warnings, nil
+	return body, opts, warnings, nil
 }
 
 func validate(req chat.Request) error {
-	if strings.TrimSpace(req.Model) == "" {
-		return fmt.Errorf("gemini: model is required: %w", chat.ErrInvalidRequest)
-	}
 	if len(req.Messages) == 0 {
 		return fmt.Errorf("gemini: at least one message is required: %w", chat.ErrInvalidRequest)
 	}
@@ -500,13 +543,14 @@ func pending(status string) bool { return status == "in_progress" || status == "
 
 // --- non-streaming ----------------------------------------------------------
 
-// Chat performs a non-streaming chat completion. Long-decode requests are
-// polled until the background interaction finishes.
+// Chat performs a non-streaming chat completion. Background requests are
+// polled until the interaction finishes; foreground long decode chains
+// continuation hops when the Continuation option is set.
 func (p *Interactions) Chat(ctx context.Context, req chat.Request) (chat.Response, error) {
 	if err := validate(req); err != nil {
 		return chat.Response{}, err
 	}
-	body, warnings, err := p.buildBody(req, false)
+	body, opts, warnings, err := p.buildBody(req, false)
 	if err != nil {
 		return chat.Response{}, fmt.Errorf("gemini: %w", err)
 	}
@@ -514,7 +558,8 @@ func (p *Interactions) Chat(ctx context.Context, req chat.Request) (chat.Respons
 	if err != nil {
 		return chat.Response{}, err
 	}
-	if body["background"] == true {
+	switch {
+	case opts.Background:
 		defer func() { p.discard(ctx, ix.ID, pending(ix.Status)) }()
 		for pending(ix.Status) {
 			select {
@@ -528,10 +573,46 @@ func (p *Interactions) Chat(ctx context.Context, req chat.Request) (chat.Respons
 			}
 			ix = next
 		}
+	case opts.Continuation:
+		if ix, err = p.continueForeground(ctx, ix, body); err != nil {
+			return chat.Response{}, err
+		}
 	}
 	resp, err := interactionResponse(req.Model, ix)
 	resp.Warnings = warnings
 	return resp, err
+}
+
+// continueForeground chains hops while the interaction reports
+// requires_continuation, accumulating each hop's steps and usage so the
+// caller sees one answer. Each hop resumes from the previous interaction ID
+// and its continuation token, with the original model, tools and config
+// resent as the API requires.
+func (p *Interactions) continueForeground(ctx context.Context, ix ixInteraction, body map[string]any) (ixInteraction, error) {
+	merged := ix
+	var usage ixUsage
+	usage.add(ix.Usage)
+	for hop := 0; ix.Status == "requires_continuation"; hop++ {
+		if ix.ContinuationToken == "" || hop >= maxContinuationHops {
+			break
+		}
+		next := map[string]any{"previous_interaction_id": ix.ID, "continuation_token": ix.ContinuationToken}
+		for _, key := range []string{"model", "agent", "system_instruction", "tools", "generation_config", "store"} {
+			if v, ok := body[key]; ok {
+				next[key] = v
+			}
+		}
+		hopIx, err := p.fetch(ctx, http.MethodPost, "", next)
+		if err != nil {
+			return merged, err
+		}
+		usage.add(hopIx.Usage)
+		merged.ID, merged.Status, merged.Errors = hopIx.ID, hopIx.Status, hopIx.Errors
+		merged.Steps = append(merged.Steps, hopIx.Steps...)
+		ix = hopIx
+	}
+	merged.Usage = &usage
+	return merged, nil
 }
 
 func interactionResponse(model string, ix ixInteraction) (chat.Response, error) {
@@ -541,6 +622,7 @@ func interactionResponse(model string, ix ixInteraction) (chat.Response, error) 
 	out := chat.Response{ID: ix.ID, Model: model, Role: chat.RoleAssistant}
 	var replay []jsontext.Value
 	var text strings.Builder
+	var citations []Citation
 	for i, raw := range ix.Steps {
 		var step ixStep
 		if err := json.Unmarshal(raw, &step); err != nil {
@@ -569,9 +651,16 @@ func interactionResponse(model string, ix ixInteraction) (chat.Response, error) 
 				case "text":
 					text.WriteString(c.Text)
 					out.Parts = append(out.Parts, chat.TextPart{Text: c.Text})
+					citations = append(citations, c.Annotations...)
 				case "image":
 					if data, err := base64.StdEncoding.DecodeString(c.Data); err == nil && len(data) > 0 {
 						out.Parts = append(out.Parts, chat.ImagePart{Data: data, MediaType: c.MimeType})
+					}
+				case "audio", "video":
+					// chat.Parts has no audio or video kind, so generated media rides
+					// as a file part: same bytes, same media type.
+					if data, err := base64.StdEncoding.DecodeString(c.Data); err == nil && len(data) > 0 {
+						out.Parts = append(out.Parts, chat.FilePart{Data: data, MediaType: c.MimeType})
 					}
 				}
 			}
@@ -588,8 +677,15 @@ func interactionResponse(model string, ix ixInteraction) (chat.Response, error) 
 	if ix.Usage != nil {
 		out.Usage = ix.Usage.toUsage()
 	}
+	meta := map[string]any{}
 	if len(replay) > 0 {
-		out.ProviderMetadata = map[string]any{"gemini": interactionsMessageOptions{InteractionSteps: replay}}
+		meta["gemini"] = interactionsMessageOptions{InteractionSteps: replay}
+	}
+	if len(citations) > 0 {
+		meta[citationsKey] = citations
+	}
+	if len(meta) > 0 {
+		out.ProviderMetadata = meta
 	}
 	return out, nil
 }
@@ -644,12 +740,13 @@ func finishReason(status string, toolCalls bool) string {
 // --- streaming --------------------------------------------------------------
 
 // ChatStream performs a streaming chat completion. Long-decode streams
-// reconnect from the last event ID when the connection drops.
+// reconnect from the last event ID when the connection drops, and chain
+// continuation hops when the Continuation option is set.
 func (p *Interactions) ChatStream(ctx context.Context, req chat.Request) (chat.Stream, error) {
 	if err := validate(req); err != nil {
 		return nil, err
 	}
-	body, warnings, err := p.buildBody(req, true)
+	body, opts, warnings, err := p.buildBody(req, true)
 	if err != nil {
 		return nil, fmt.Errorf("gemini: %w", err)
 	}
@@ -658,8 +755,9 @@ func (p *Interactions) ChatStream(ctx context.Context, req chat.Request) (chat.S
 		return nil, err
 	}
 	return &ixStream{
-		p: p, resp: resp, reader: bufio.NewReader(resp.Body),
-		background: body["background"] == true, warnings: warnings, toolIndex: map[int]int{}, steps: map[int]*ixStepAcc{},
+		p: p, resp: resp, reader: bufio.NewReader(resp.Body), body: body,
+		background: opts.Background, continuation: opts.Continuation, warnings: warnings,
+		toolIndex: map[int]int{}, steps: map[int]*ixStepAcc{},
 	}, nil
 }
 
@@ -701,21 +799,29 @@ func (a *ixStepAcc) raw() jsontext.Value {
 }
 
 type ixStream struct {
-	p           *Interactions
-	resp        *http.Response
-	reader      *bufio.Reader
-	background  bool
-	warnings    []chat.Warning
-	id          string
-	lastEventID string
-	lastUsage   *ixUsage
-	reconnects  int
-	toolIndex   map[int]int
-	steps       map[int]*ixStepAcc
-	order       []int
-	status      string
-	finished    bool
-	closed      bool
+	p            *Interactions
+	resp         *http.Response
+	reader       *bufio.Reader
+	body         map[string]any
+	background   bool
+	continuation bool
+	warnings     []chat.Warning
+	id           string
+	lastEventID  string
+	lastUsage    *ixUsage
+	usage        ixUsage
+	citations    []Citation
+	contToken    string
+	hops         int
+	hopBase      int
+	hopMax       int
+	reconnects   int
+	toolIndex    map[int]int
+	steps        map[int]*ixStepAcc
+	order        []int
+	status       string
+	finished     bool
+	closed       bool
 }
 
 func (s *ixStream) Close() error {
@@ -759,7 +865,7 @@ func (s *ixStream) Next(ctx context.Context) (chat.Chunk, error) {
 		if ev.EventID != "" {
 			s.lastEventID = ev.EventID
 		}
-		chunk, emit, err := s.apply(ev)
+		chunk, emit, err := s.apply(ctx, ev)
 		if err != nil {
 			return chat.Chunk{}, err
 		}
@@ -793,9 +899,12 @@ func (s *ixStream) reconnect(ctx context.Context, cause error) error {
 	return nil
 }
 
-func (s *ixStream) apply(ev ixEvent) (chat.Chunk, bool, error) {
+func (s *ixStream) apply(ctx context.Context, ev ixEvent) (chat.Chunk, bool, error) {
 	if ev.Usage != nil {
 		s.lastUsage = ev.Usage
+	}
+	if ev.ContinuationToken != "" {
+		s.contToken = ev.ContinuationToken
 	}
 	switch ev.EventType {
 	case "interaction.created":
@@ -811,14 +920,16 @@ func (s *ixStream) apply(ev ixEvent) (chat.Chunk, bool, error) {
 		if ev.Step == nil {
 			return chat.Chunk{}, false, nil
 		}
+		key := s.hopBase + ev.Index
+		s.hopMax = max(s.hopMax, ev.Index)
 		acc := &ixStepAcc{step: *ev.Step}
-		if _, seen := s.steps[ev.Index]; !seen {
-			s.order = append(s.order, ev.Index)
+		if _, seen := s.steps[key]; !seen {
+			s.order = append(s.order, key)
 		}
-		s.steps[ev.Index] = acc
+		s.steps[key] = acc
 		if acc.step.Type == "function_call" {
 			idx := len(s.toolIndex)
-			s.toolIndex[ev.Index] = idx
+			s.toolIndex[key] = idx
 			// Arguments on the start step may be a placeholder ("{}") that
 			// arguments_delta events then replace, so they are held back and
 			// sent only if no delta arrives (see complete).
@@ -838,11 +949,11 @@ func (s *ixStream) apply(ev ixEvent) (chat.Chunk, bool, error) {
 			}
 		}
 	case "step.delta":
-		return s.applyDelta(ev)
+		return s.applyDelta(s.hopBase+ev.Index, ev)
 	case "step.stop":
 		return chat.Chunk{}, false, nil
 	case "interaction.completed":
-		return s.complete(ev.Interaction)
+		return s.complete(ctx, ev.Interaction)
 	case "error":
 		msg := "stream error"
 		var code string
@@ -865,8 +976,8 @@ func (s *ixStream) apply(ev ixEvent) (chat.Chunk, bool, error) {
 	return chat.Chunk{}, false, nil
 }
 
-func (s *ixStream) applyDelta(ev ixEvent) (chat.Chunk, bool, error) {
-	acc := s.steps[ev.Index]
+func (s *ixStream) applyDelta(key int, ev ixEvent) (chat.Chunk, bool, error) {
+	acc := s.steps[key]
 	if acc == nil {
 		return chat.Chunk{}, false, nil
 	}
@@ -892,15 +1003,20 @@ func (s *ixStream) applyDelta(ev ixEvent) (chat.Chunk, bool, error) {
 		}
 		acc.sum.WriteString(text)
 		chunk.ReasoningDelta = text
+	case "text_annotation_delta":
+		s.citations = append(s.citations, d.Annotations...)
+		return chat.Chunk{}, false, nil
 	case "thought_signature":
 		return chat.Chunk{}, false, nil
 	case "arguments_delta":
 		acc.step.Arguments = nil
 		acc.args.WriteString(d.Arguments)
-		chunk.ToolCallDeltas = []chat.ToolCallDelta{{Index: s.toolIndex[ev.Index], ArgsDelta: d.Arguments}}
-	case "image":
+		chunk.ToolCallDeltas = []chat.ToolCallDelta{{Index: s.toolIndex[key], ArgsDelta: d.Arguments}}
+	case "image", "audio", "video", "document":
+		// Generated media has no chat.Chunk field; keep it on the step so the
+		// turn replays intact on the next request.
 		if d.Data != "" {
-			acc.step.Content = append(acc.step.Content, ixContent{Type: "image", MimeType: d.MimeType, Data: d.Data})
+			acc.step.Content = append(acc.step.Content, ixContent{Type: d.Type, MimeType: d.MimeType, Data: d.Data, URI: d.URI})
 		}
 		return chat.Chunk{}, false, nil
 	default:
@@ -909,22 +1025,31 @@ func (s *ixStream) applyDelta(ev ixEvent) (chat.Chunk, bool, error) {
 	return chunk, true, nil
 }
 
-func (s *ixStream) complete(ix *ixInteraction) (chat.Chunk, bool, error) {
-	s.finished = true
-	chunk := chat.Chunk{Role: chat.RoleAssistant, Done: true}
+func (s *ixStream) complete(ctx context.Context, ix *ixInteraction) (chat.Chunk, bool, error) {
 	if ix != nil {
 		if ix.Status != "" {
 			s.status = ix.Status
 		}
+		if ix.ContinuationToken != "" {
+			s.contToken = ix.ContinuationToken
+		}
 		if err := statusError(s.status, ix.Errors); err != nil {
 			return chat.Chunk{}, false, err
 		}
-		if ix.Usage != nil {
-			usage := ix.Usage.toUsage()
-			chunk.Usage = &usage
-		}
+		s.usage.add(ix.Usage)
 	}
-	if chunk.Usage == nil && s.lastUsage != nil {
+	if s.status == "requires_continuation" && s.continuation && s.contToken != "" && s.hops < maxContinuationHops {
+		if err := s.nextHop(ctx); err != nil {
+			return chat.Chunk{}, false, err
+		}
+		return chat.Chunk{}, false, nil
+	}
+	s.finished = true
+	chunk := chat.Chunk{Role: chat.RoleAssistant, Done: true}
+	if s.usage.TotalTokens > 0 {
+		usage := s.usage.toUsage()
+		chunk.Usage = &usage
+	} else if s.lastUsage != nil {
 		usage := s.lastUsage.toUsage()
 		chunk.Usage = &usage
 	}
@@ -938,8 +1063,38 @@ func (s *ixStream) complete(ix *ixInteraction) (chat.Chunk, bool, error) {
 		}
 		replay = append(replay, acc.raw())
 	}
+	meta := map[string]any{}
 	if len(replay) > 0 {
-		chunk.ProviderMetadata = map[string]any{"gemini": interactionsMessageOptions{InteractionSteps: replay}}
+		meta["gemini"] = interactionsMessageOptions{InteractionSteps: replay}
+	}
+	if len(s.citations) > 0 {
+		meta[citationsKey] = s.citations
+	}
+	if len(meta) > 0 {
+		chunk.ProviderMetadata = meta
 	}
 	return chunk, true, nil
+}
+
+// nextHop opens the next foreground long-decode hop, resending the original
+// model, tools and config with the previous interaction ID and its token.
+// Step indices restart at 0 per hop, so hopBase offsets them into one order.
+func (s *ixStream) nextHop(ctx context.Context) error {
+	s.hops++
+	s.hopBase += s.hopMax + 1
+	s.hopMax = 0
+	body := map[string]any{"previous_interaction_id": s.id, "continuation_token": s.contToken, "stream": true}
+	for _, key := range []string{"model", "agent", "system_instruction", "tools", "generation_config", "store"} {
+		if v, ok := s.body[key]; ok {
+			body[key] = v
+		}
+	}
+	s.contToken = ""
+	s.resp.Body.Close()
+	resp, err := s.p.do(ctx, http.MethodPost, "", body, "text/event-stream")
+	if err != nil {
+		return err
+	}
+	s.resp, s.reader = resp, bufio.NewReader(resp.Body)
+	return nil
 }
