@@ -205,7 +205,7 @@ func (r *OAuthPKCEResolver) exchangeCode(ctx context.Context, cfg ProviderConfig
 		req.SetBasicAuth(cfg.Auth.ClientID, "")
 	}
 
-	resp, err := cfg.httpClient().Do(req)
+	resp, err := cfg.httpClient(AuthResult{}).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("oauth_pkce: token exchange: %w", err)
 	}

@@ -24,7 +24,7 @@ func TestProviderConfigHTTPClientTimeout(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			client := (ProviderConfig{Timeout: tt.timeout}).httpClient()
+			client := (ProviderConfig{Timeout: tt.timeout}).httpClient(AuthResult{})
 			if client.Timeout != tt.want {
 				t.Fatalf("http client timeout = %s, want %s", client.Timeout, tt.want)
 			}

@@ -84,7 +84,7 @@ func (openAICompatibleClass) New(ctx context.Context, cfg ProviderConfig, model 
 	if strings.TrimSpace(apiKey) == "" && cfg.Auth.Type != AuthTypeNone {
 		return ProviderSet{}, fmt.Errorf("runtime/%s: no bearer token resolved for provider %q", cfg.Class, cfg.ID)
 	}
-	httpClient := cfg.httpClient()
+	httpClient := cfg.httpClient(auth)
 	// Self-hosted speech defaults come from config only: with none set, a
 	// voice-less request is rejected rather than silently sending OpenAI's
 	// "alloy" to a backend that does not have that voice.
@@ -171,7 +171,7 @@ func (c simpleClass) New(ctx context.Context, cfg ProviderConfig, model ModelInf
 	}
 	apiKey := auth.Token
 	baseURL := model.providerURL(cfg.BaseURL)
-	httpClient := cfg.httpClient()
+	httpClient := cfg.httpClient(auth)
 	set := ProviderSet{}
 	if c.build != nil {
 		p, err := c.build(apiKey, baseURL, httpClient)
@@ -381,7 +381,7 @@ func (c azureClass) New(ctx context.Context, cfg ProviderConfig, model ModelInfo
 		Endpoint:   model.providerURL(cfg.BaseURL),
 		Deployment: deployment,
 		APIVersion: modelOption(cfg.Options, model.Extra, "api_version"),
-		HTTPClient: cfg.httpClient(),
+		HTTPClient: cfg.httpClient(auth),
 	})
 	if err != nil {
 		return ProviderSet{}, fmt.Errorf("runtime/%s: %w", c.Name(), err)
@@ -624,8 +624,8 @@ func speechMaxInputChars(options, extra map[string]any, fallback int) int {
 	return fallback
 }
 
-func (cfg ProviderConfig) httpClient() *http.Client {
-	c := &http.Client{Transport: cfg.Transport}
+func (cfg ProviderConfig) httpClient(auth AuthResult) *http.Client {
+	c := &http.Client{Transport: transportFor(cfg, auth)}
 	if cfg.Timeout > 0 {
 		c.Timeout = time.Duration(cfg.Timeout) * time.Millisecond
 	}
