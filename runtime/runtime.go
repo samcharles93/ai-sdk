@@ -771,5 +771,16 @@ func mergeModelInfoWithConfig(base ModelInfo, mc ModelConfig) ModelInfo {
 	if mc.Cost.CacheWrite != 0 {
 		base.Cost.CacheWrite = mc.Cost.CacheWrite
 	}
+	if len(mc.Extra) > 0 {
+		extra := make(map[string]any, len(base.Extra)+len(mc.Extra))
+		for k, v := range base.Extra {
+			extra[k] = v
+		}
+		// The configured entry wins so a per-model override beats catalog data.
+		for k, v := range mc.Extra {
+			extra[k] = v
+		}
+		base.Extra = extra
+	}
 	return base
 }
