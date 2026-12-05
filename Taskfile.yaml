@@ -14,7 +14,9 @@ tasks:
   check:
     desc: Run all quality checks (format, vet, lint, deadcode, test)
     cmds:
-      - gofumpt -w .
+      # Verify formatting rather than rewriting it: a gate that mutates the tree
+      # passes on an unformatted commit and leaves the fix uncommitted.
+      - test -z "$(gofumpt -l .)" || { gofumpt -l .; echo "run task fmt"; exit 1; }
       - go vet ./...
       - golangci-lint run ./...
       - task: deadcode
@@ -25,7 +27,7 @@ tasks:
     desc: Build and vet the examples module, which task check otherwise never sees
     dir: ai-sdk-examples
     cmds:
-      - gofmt -l . | { ! grep .; } || { gofmt -l .; exit 1; }
+      - test -z "$(gofumpt -l .)" || { gofumpt -l .; echo "run task fmt"; exit 1; }
       - go build ./...
       - go vet ./...
 

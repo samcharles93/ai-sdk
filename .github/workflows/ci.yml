@@ -15,10 +15,15 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version: stable
+      - name: Vet
+        run: go vet ./...
       - name: Build
         run: go build ./...
       - name: Test
         run: go test ./...
+      - name: Build and vet examples
+        run: go build ./... && go vet ./...
+        working-directory: ai-sdk-examples
 
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')

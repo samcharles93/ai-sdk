@@ -23,3 +23,7 @@ jobs:
         uses: golangci/golangci-lint-action@v9
         with:
           version: latest
+      - name: Check formatting
+        run: |
+          golangci-lint fmt --diff
+          test -z "$(git status --porcelain)" || { echo "run task fmt"; exit 1; }
