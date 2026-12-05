@@ -261,7 +261,9 @@ func marshalPart(p Part) ([]byte, error) {
 	if p == nil {
 		return nil, fmt.Errorf("%w: nil part", ErrInvalidPart)
 	}
-	body, err := json.Marshal(p)
+	// A v1 MarshalJSON cannot forward the caller's options, so this codec is
+	// always deterministic: request digests and prompt caches compare these bytes.
+	body, err := json.Marshal(p, json.Deterministic(true))
 	if err != nil {
 		return nil, err
 	}

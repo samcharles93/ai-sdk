@@ -102,7 +102,7 @@ func parseToolCallKey(name, argsJSON string) (key string, justification string) 
 	s, _ := m["repeat_justification"].(string)
 	justification = strings.TrimSpace(s)
 	delete(m, "repeat_justification")
-	normalised, err := json.Marshal(m)
+	normalised, err := json.Marshal(m, json.Deterministic(true))
 	if err != nil {
 		return name + "\x00" + argsJSON, justification
 	}

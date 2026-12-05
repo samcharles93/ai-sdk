@@ -88,6 +88,6 @@ func (s *JSONSchema) Description(desc string) *JSONSchema {
 // Build returns the schema as a jsontext.Value suitable for use in tool
 // definitions and structured output specifications.
 func (s *JSONSchema) Build() jsontext.Value {
-	b, _ := json.Marshal(s.schema)
+	b, _ := json.Marshal(s.schema, json.Deterministic(true))
 	return b
 }
