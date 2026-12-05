@@ -123,9 +123,14 @@ func makeShellExecutor(cwd string, mq *MutationQueue) Executor {
 		setProcessGroup(cmd)
 
 		var stdout, stderr bytes.Buffer
-		bw := &bridgeWriter{bridge: bridge}
-		cmd.Stdout = io.MultiWriter(&stdout, bw)
-		cmd.Stderr = io.MultiWriter(&stderr, bw)
+		outW, errW := io.Writer(&stdout), io.Writer(&stderr)
+		if bridge != nil {
+			bw := &bridgeWriter{bridge: bridge}
+			outW = io.MultiWriter(&stdout, bw)
+			errW = io.MultiWriter(&stderr, bw)
+		}
+		cmd.Stdout = outW
+		cmd.Stderr = errW
 
 		if err := cmd.Start(); err != nil {
 			return Result{Content: fmt.Sprintf("error starting command: %v", err), IsError: true}, nil

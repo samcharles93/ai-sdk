@@ -144,8 +144,10 @@ func makeEditExecutor(cwd string, mq *MutationQueue, rt *ReadTracker) Executor {
 			return Result{Content: fmt.Sprintf("file too large to edit (%s > %s)", FormatSize(int(info.Size())), FormatSize(maxReadBytes)), IsError: true}, nil
 		}
 
-		release := mq.Acquire(path)
-		defer release()
+		if mq != nil {
+			release := mq.Acquire(path)
+			defer release()
+		}
 
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -180,6 +182,8 @@ func makeEditExecutor(cwd string, mq *MutationQueue, rt *ReadTracker) Executor {
 			return Result{Content: fmt.Sprintf("no changes made to %s: the edits produced identical content", path), IsError: true}, nil
 		}
 
+		details := DiffDetails{Path: path, OldContent: content, NewContent: newContent}
+
 		if hadCRLF {
 			newContent = strings.ReplaceAll(newContent, "\n", "\r\n")
 		}
@@ -190,7 +194,7 @@ func makeEditExecutor(cwd string, mq *MutationQueue, rt *ReadTracker) Executor {
 
 		return Result{
 			Content: fmt.Sprintf("applied %d edit(s) to %s", len(p.Edits), path),
-			Details: DiffDetails{Path: path, OldContent: content, NewContent: newContent},
+			Details: details,
 		}, nil
 	}
 }
