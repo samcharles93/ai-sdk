@@ -9,6 +9,7 @@ import (
 	"net/http"
 
 	"github.com/samcharles93/ai-sdk/chat"
+	"github.com/samcharles93/ai-sdk/internal/ctxheaders"
 	"github.com/samcharles93/ai-sdk/speech"
 )
 
@@ -35,6 +36,7 @@ func ListVoices(ctx context.Context, cfg Config, model string) ([]speech.Voice, 
 	}
 	httpReq.Header.Set("Authorization", "Bearer "+cfg.APIKey)
 	httpReq.Header.Set("Accept", "application/json")
+	ctxheaders.Apply(ctx, httpReq)
 
 	resp, err := cfg.HTTPClient.Do(httpReq)
 	if err != nil {

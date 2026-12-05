@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/samcharles93/ai-sdk/chat"
 	errx "github.com/samcharles93/ai-sdk/error"
 	"github.com/samcharles93/ai-sdk/transcribe"
 )
@@ -258,5 +259,33 @@ func TestTranscribe_MissingAudio(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "audio data is required") {
 		t.Errorf("unexpected error: %v", err)
+	}
+}
+
+// TestTranscribe_ContextHeaders covers chat.WithContextHeaders: a caller header
+// must reach the multipart transcription request.
+func TestTranscribe_ContextHeaders(t *testing.T) {
+	var gotHeader http.Header
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHeader = r.Header.Clone()
+		_, _ = io.WriteString(w, `{"text":"hello"}`)
+	}))
+	defer srv.Close()
+
+	ctx := chat.WithContextHeaders(context.Background(), map[string]string{"X-Trace-Id": "trace-1"})
+	_, err := Transcribe(ctx, Config{
+		Provider:   "openai",
+		BaseURL:    srv.URL,
+		APIKey:     "k",
+		HTTPClient: srv.Client(),
+	}, transcribe.TranscribeRequest{
+		Model: "whisper-1",
+		Audio: []byte("fake audio"),
+	})
+	if err != nil {
+		t.Fatalf("Transcribe: %v", err)
+	}
+	if got := gotHeader.Get("X-Trace-Id"); got != "trace-1" {
+		t.Errorf("X-Trace-Id: got %q, want trace-1", got)
 	}
 }

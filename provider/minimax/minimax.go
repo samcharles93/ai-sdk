@@ -25,6 +25,7 @@ import (
 
 	"github.com/samcharles93/ai-sdk/chat"
 	"github.com/samcharles93/ai-sdk/image"
+	"github.com/samcharles93/ai-sdk/internal/ctxheaders"
 	"github.com/samcharles93/ai-sdk/internal/httperr"
 	"github.com/samcharles93/ai-sdk/music"
 	"github.com/samcharles93/ai-sdk/speech"
@@ -378,6 +379,7 @@ func (p *Provider) doJSON(ctx context.Context, method, path string, body, out an
 		httpReq.Header.Set("Content-Type", "application/json")
 	}
 	httpReq.Header.Set("Accept", "application/json")
+	ctxheaders.Apply(ctx, httpReq)
 
 	resp, err := p.client.Do(httpReq)
 	if err != nil {

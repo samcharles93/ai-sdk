@@ -19,6 +19,7 @@ import (
 	"net/http"
 
 	"github.com/samcharles93/ai-sdk/chat"
+	"github.com/samcharles93/ai-sdk/internal/ctxheaders"
 	"github.com/samcharles93/ai-sdk/internal/httperr"
 	"github.com/samcharles93/ai-sdk/transcribe"
 	"github.com/samcharles93/ai-sdk/util"
@@ -101,6 +102,7 @@ func Transcribe(ctx context.Context, cfg Config, req transcribe.TranscribeReques
 	}
 	httpReq.Header.Set("Authorization", "Bearer "+cfg.APIKey)
 	httpReq.Header.Set("Content-Type", contentType)
+	ctxheaders.Apply(ctx, httpReq)
 
 	resp, err := cfg.HTTPClient.Do(httpReq)
 	if err != nil {

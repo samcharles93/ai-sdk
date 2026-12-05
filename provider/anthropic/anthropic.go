@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/samcharles93/ai-sdk/chat"
+	"github.com/samcharles93/ai-sdk/internal/ctxheaders"
 	"github.com/samcharles93/ai-sdk/internal/httperr"
 )
 
@@ -632,6 +633,7 @@ func (p *Provider) newHTTPRequest(ctx context.Context, body map[string]any) (*ht
 	httpReq.Header.Set("x-api-key", p.apiKey)
 	httpReq.Header.Set("anthropic-version", anthropicVersion)
 	httpReq.Header.Set("Content-Type", "application/json")
+	ctxheaders.Apply(ctx, httpReq)
 	return httpReq, nil
 }
 

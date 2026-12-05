@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/samcharles93/ai-sdk/chat"
+	"github.com/samcharles93/ai-sdk/internal/ctxheaders"
 	"github.com/samcharles93/ai-sdk/internal/httperr"
 )
 
@@ -250,6 +251,7 @@ func (p *Provider) doRequest(ctx context.Context, body ollamaRequest) (*http.Res
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "application/x-ndjson, application/json")
+	ctxheaders.Apply(ctx, httpReq)
 	resp, err := p.http.Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("ollama: http call: %w", err)
