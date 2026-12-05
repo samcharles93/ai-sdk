@@ -44,7 +44,6 @@ on domain interfaces.
   providers
 - **Runtime layer** — resolve `provider/model` references dynamically from a
   models.dev catalog
-- **UI layer** — Templ + Datastar components for real-time reactive chat UIs
 - **Strict onion architecture** — domain packages import nothing outside stdlib
 
 ### Supported Providers
@@ -192,7 +191,6 @@ Outer layers depend on inner layers, never the reverse.
 
 ```
 ┌──────────────────────────────────────────┐
-│  UI Layer        ui/                 │  Templ + Datastar
 │  Runtime         runtime/            │  Provider resolution
 │  Agent           agent/              │  Tool-loop agent
 │  Core/Services   core/               │  Orchestration facades

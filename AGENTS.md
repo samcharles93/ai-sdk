@@ -63,11 +63,10 @@ Onion model; dependencies point inward only.
 | Services | `core` | domain |
 | Agent | `agent` | `core`, domain |
 | Runtime | `runtime` | domain, providers, `core`, `catalog` |
-| UI | `ui`, `uimessage` | `core`, domain, `registry`, `runtime` |
 
 - A provider package never imports another provider package, `core`,
-  `middleware`, `registry` or `ui`. Shared wire helpers go in `internal/`.
-- Nothing imports `runtime` except UI and applications.
+  `middleware` or `registry`. Shared wire helpers go in `internal/`.
+- Nothing imports `runtime` except applications.
 - A domain package has `doc.go`, `types.go`, `provider.go`, `client.go` (a thin
   nil-guarded facade over its own `Provider`), `errors.go`, and
   `provider_options.go` when it has options. Copy `rerank/` for a new one.
@@ -84,8 +83,7 @@ Onion model; dependencies point inward only.
 - Fix invalid state where it is produced, not with checks where it is consumed.
 - If a fix fails twice, throw the block away and rewrite it simply.
 - Comments say why, briefly. No history or issue narration in code.
-- Generated files (`*_templ.go`, `go generate` output) are regenerated, never
-  hand-edited.
+- Generated files (`go generate` output) are regenerated, never hand-edited.
 
 ## Tests
 
