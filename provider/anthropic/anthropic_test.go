@@ -293,6 +293,46 @@ func TestChat_ToolResult(t *testing.T) {
 	}
 }
 
+// Consecutive tool results must share one user turn: the API rejects a
+// request whose messages contain two user turns in a row.
+func TestChat_ToolResultsMergeIntoOneTurn(t *testing.T) {
+	var gotBody map[string]any
+	srv := testServer(&gotBody)
+	defer srv.Close()
+
+	p, _ := New(Config{APIKey: "k", BaseURL: srv.URL})
+	_, err := p.Chat(context.Background(), chat.Request{
+		Model: "claude-sonnet-4-20250514",
+		Messages: []chat.Message{
+			{Role: chat.RoleUser, Content: "weather in SF and NYC?"},
+			{Role: chat.RoleAssistant, ToolCalls: []chat.ToolCall{
+				{ID: "toolu_01", Name: "get_weather", Arguments: `{"location":"SF"}`},
+				{ID: "toolu_02", Name: "get_weather", Arguments: `{"location":"NYC"}`},
+			}},
+			{Role: chat.RoleTool, ToolCallID: "toolu_01", Content: "Sunny, 72F"},
+			{Role: chat.RoleTool, ToolCallID: "toolu_02", Content: "Cloudy, 60F"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs, _ := gotBody["messages"].([]any)
+	if len(msgs) != 3 {
+		t.Fatalf("messages: got %d want 3", len(msgs))
+	}
+	turn := msgs[2].(map[string]any)
+	content, _ := turn["content"].([]any)
+	if turn["role"] != "user" || len(content) != 2 {
+		t.Fatalf("tool turn: role=%v blocks=%d, want user with 2", turn["role"], len(content))
+	}
+	for i, wantID := range []string{"toolu_01", "toolu_02"} {
+		block := content[i].(map[string]any)
+		if block["type"] != "tool_result" || block["tool_use_id"] != wantID {
+			t.Errorf("tool_result[%d]: %+v", i, block)
+		}
+	}
+}
+
 func TestChatStream_SSE(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
@@ -464,8 +504,11 @@ func TestChatStream_ToolUse(t *testing.T) {
 	if got := strings.Join(deltas, ""); got != "Let me check." {
 		t.Errorf("text deltas: %q", got)
 	}
-	if len(toolDeltas) != 2 {
-		t.Fatalf("tool deltas count: got %d want 2", len(toolDeltas))
+	if len(toolDeltas) != 3 {
+		t.Fatalf("tool deltas count: got %d want 3", len(toolDeltas))
+	}
+	if announce := toolDeltas[0]; announce.ID != "toolu_01" || announce.Name != "get_weather" || announce.ArgsDelta != "" {
+		t.Errorf("announce delta: %+v", announce)
 	}
 	var args strings.Builder
 	for _, td := range toolDeltas {
@@ -479,6 +522,190 @@ func TestChatStream_ToolUse(t *testing.T) {
 	}
 	if doneChunk.FinishReason != "tool_calls" {
 		t.Errorf("finish_reason: %q", doneChunk.FinishReason)
+	}
+}
+
+// A tool with no arguments streams content_block_start and content_block_stop
+// only, and its tool_use block must still set the finish reason.
+func TestChatStream_ZeroArgToolCall(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		fl, _ := w.(http.Flusher)
+		writes := []string{
+			`event: message_start` + "\n" +
+				`data: {"type":"message_start","message":{"id":"msg_st","model":"claude-sonnet-4-20250514","role":"assistant","usage":{"input_tokens":8}}}` + "\n\n",
+			`event: content_block_start` + "\n" +
+				`data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_09","name":"ping","input":{}}}` + "\n\n",
+			`event: content_block_stop` + "\n" +
+				`data: {"type":"content_block_stop","index":0}` + "\n\n",
+			`event: message_delta` + "\n" +
+				`data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":4}}` + "\n\n",
+			`event: message_stop` + "\n" +
+				`data: {"type":"message_stop"}` + "\n\n",
+		}
+		for _, s := range writes {
+			_, _ = io.WriteString(w, s)
+			if fl != nil {
+				fl.Flush()
+			}
+		}
+	}))
+	defer srv.Close()
+
+	p, _ := New(Config{APIKey: "k", BaseURL: srv.URL})
+	st, err := p.ChatStream(context.Background(), chat.Request{
+		Model:    "claude-sonnet-4-20250514",
+		Messages: []chat.Message{{Role: chat.RoleUser, Content: "ping"}},
+		Tools:    []chat.Tool{{Name: "ping", Parameters: jsontext.Value(`{"type":"object","properties":{}}`)}},
+	})
+	if err != nil {
+		t.Fatalf("ChatStream: %v", err)
+	}
+	defer st.Close()
+
+	var toolDeltas []chat.ToolCallDelta
+	var doneChunk *chat.Chunk
+	ctx := context.Background()
+	for {
+		c, err := st.Next(ctx)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("Next: %v", err)
+		}
+		if c.Done {
+			cc := c
+			doneChunk = &cc
+			continue
+		}
+		toolDeltas = append(toolDeltas, c.ToolCallDeltas...)
+	}
+	if len(toolDeltas) != 1 {
+		t.Fatalf("tool deltas count: got %d want 1", len(toolDeltas))
+	}
+	if d := toolDeltas[0]; d.Index != 0 || d.ID != "toolu_09" || d.Name != "ping" || d.ArgsDelta != "" {
+		t.Errorf("announce delta: %+v", d)
+	}
+	if doneChunk == nil {
+		t.Fatal("no done chunk")
+	}
+	if doneChunk.FinishReason != "tool_calls" {
+		t.Errorf("finish_reason: %q, want tool_calls", doneChunk.FinishReason)
+	}
+}
+
+// A streamed thinking block's signature must reach the reasoning part's
+// provider metadata, or the next step replays an unsigned thinking block and
+// the API rejects the request.
+func TestChatStream_ThinkingSignatureReplay(t *testing.T) {
+	const signature = "sig_abc123"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		fl, _ := w.(http.Flusher)
+		writes := []string{
+			`event: message_start` + "\n" +
+				`data: {"type":"message_start","message":{"id":"msg_th","model":"claude-sonnet-4-20250514","role":"assistant","usage":{"input_tokens":11}}}` + "\n\n",
+			`event: content_block_start` + "\n" +
+				`data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}` + "\n\n",
+			`event: content_block_delta` + "\n" +
+				`data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Need the weather."}}` + "\n\n",
+			`event: content_block_delta` + "\n" +
+				`data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"` + signature + `"}}` + "\n\n",
+			`event: content_block_stop` + "\n" +
+				`data: {"type":"content_block_stop","index":0}` + "\n\n",
+			`event: content_block_start` + "\n" +
+				`data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_01","name":"get_weather","input":{}}}` + "\n\n",
+			`event: content_block_delta` + "\n" +
+				`data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"location\":\"SF\"}"}}` + "\n\n",
+			`event: content_block_stop` + "\n" +
+				`data: {"type":"content_block_stop","index":1}` + "\n\n",
+			`event: message_delta` + "\n" +
+				`data: {"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":9}}` + "\n\n",
+			`event: message_stop` + "\n" +
+				`data: {"type":"message_stop"}` + "\n\n",
+		}
+		for _, s := range writes {
+			_, _ = io.WriteString(w, s)
+			if fl != nil {
+				fl.Flush()
+			}
+		}
+	}))
+	defer srv.Close()
+
+	p, _ := New(Config{APIKey: "k", BaseURL: srv.URL})
+	st, err := p.ChatStream(context.Background(), chat.Request{
+		Model:    "claude-sonnet-4-20250514",
+		Messages: []chat.Message{{Role: chat.RoleUser, Content: "weather in SF?"}},
+	})
+	if err != nil {
+		t.Fatalf("ChatStream: %v", err)
+	}
+	defer st.Close()
+
+	var reasoning strings.Builder
+	var doneChunk *chat.Chunk
+	ctx := context.Background()
+	for {
+		c, err := st.Next(ctx)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("Next: %v", err)
+		}
+		reasoning.WriteString(c.ReasoningDelta)
+		if c.Done {
+			cc := c
+			doneChunk = &cc
+		}
+	}
+	if got := reasoning.String(); got != "Need the weather." {
+		t.Errorf("reasoning deltas: %q", got)
+	}
+	if doneChunk == nil {
+		t.Fatal("no done chunk")
+	}
+	if got, _ := doneChunk.ProviderMetadata["anthropic:thinking_signature"].(string); got != signature {
+		t.Fatalf("streamed signature: %q, want %q", got, signature)
+	}
+
+	var gotBody map[string]any
+	replaySrv := testServer(&gotBody)
+	defer replaySrv.Close()
+	replay, _ := New(Config{APIKey: "k", BaseURL: replaySrv.URL})
+	_, err = replay.Chat(ctx, chat.Request{
+		Model:     "claude-sonnet-4-20250514",
+		MaxTokens: 8000,
+		ProviderOptions: map[string]any{
+			"anthropic": anthropicProviderOptions{ThinkingBudgetTokens: 2000},
+		},
+		Messages: []chat.Message{
+			{Role: chat.RoleUser, Content: "weather in SF?"},
+			{
+				Role:            chat.RoleAssistant,
+				Parts:           chat.Parts{chat.ReasoningPart{Text: reasoning.String()}},
+				ProviderOptions: doneChunk.ProviderMetadata,
+				ToolCalls:       []chat.ToolCall{{ID: "toolu_01", Name: "get_weather", Arguments: `{"location":"SF"}`}},
+			},
+			{Role: chat.RoleTool, ToolCallID: "toolu_01", Content: "Sunny, 72F"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("replay Chat: %v", err)
+	}
+	msgs, _ := gotBody["messages"].([]any)
+	assistant := msgs[1].(map[string]any)
+	content, _ := assistant["content"].([]any)
+	if len(content) == 0 {
+		t.Fatal("assistant content empty")
+	}
+	block := content[0].(map[string]any)
+	if block["type"] != "thinking" || block["signature"] != signature {
+		t.Errorf("replayed thinking block: %+v", block)
 	}
 }
 
