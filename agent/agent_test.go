@@ -3,7 +3,9 @@ package agent
 import (
 	"context"
 	"io"
+	"runtime"
 	"testing"
+	"time"
 
 	"github.com/samcharles93/ai-sdk/chat"
 )
@@ -37,6 +39,58 @@ func (s *singleChunkStream) Next(context.Context) (chat.Chunk, error) {
 }
 
 func (*singleChunkStream) Close() error { return nil }
+
+// endlessProvider streams text until the caller cancels, so an agent run
+// stays live for as long as the test needs it.
+type endlessProvider struct{}
+
+func (*endlessProvider) Name() string { return "endless" }
+
+func (*endlessProvider) Chat(context.Context, chat.Request) (chat.Response, error) {
+	return chat.Response{}, nil
+}
+
+func (*endlessProvider) ChatStream(context.Context, chat.Request) (chat.Stream, error) {
+	return endlessStream{}, nil
+}
+
+type endlessStream struct{}
+
+func (endlessStream) Next(ctx context.Context) (chat.Chunk, error) {
+	if err := ctx.Err(); err != nil {
+		return chat.Chunk{}, err
+	}
+	return chat.Chunk{Delta: "tick"}, nil
+}
+
+func (endlessStream) Close() error { return nil }
+
+// A caller that cancels and stops reading must not pin the run goroutine
+// or the StreamText goroutines behind it.
+func TestAgentRunCancelWithoutReaderReleasesGoroutines(t *testing.T) {
+	before := runtime.NumGoroutine()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	a := Agent{Provider: &endlessProvider{}}
+	events, err := a.Run(ctx, "hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := <-events; !ok {
+		t.Fatal("agent closed before emitting an event")
+	}
+
+	cancel()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if runtime.NumGoroutine() <= before {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("goroutines after cancel = %d, before run = %d", runtime.NumGoroutine(), before)
+}
 
 func TestAgentRunForwardsProviderOptions(t *testing.T) {
 	provider := &captureProvider{}
