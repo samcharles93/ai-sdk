@@ -57,15 +57,15 @@ Onion model; dependencies point inward only.
 | Layer | Packages | May import |
 | --- | --- | --- |
 | Domain | `chat`, `embed`, `image`, `speech`, `transcribe`, `object`, `video`, `rerank`, `music`, `decide` | stdlib only |
-| Infrastructure | `error`, `util`, `schema`, `catalog`, `upload`, `registry` | stdlib, plus domain types for `registry` |
+| Infrastructure | `error`, `util`, `schema`, `catalog`, `upload` | stdlib, plus domain types for `upload` |
 | Providers | `provider/*` | domain packages, infrastructure |
 | Middleware | `middleware` | domain, `error` |
 | Services | `core` | domain |
 | Agent | `agent` | `core`, domain |
 | Runtime | `runtime` | domain, providers, `core`, `catalog` |
 
-- A provider package never imports another provider package, `core`,
-  `middleware` or `registry`. Shared wire helpers go in `internal/`.
+- A provider package never imports another provider package, `core` or
+  `middleware`. Shared wire helpers go in `internal/`.
 - Nothing imports `runtime` except applications.
 - A domain package has `doc.go`, `types.go`, `provider.go`, `client.go` (a thin
   nil-guarded facade over its own `Provider`), `errors.go`, and

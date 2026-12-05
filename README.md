@@ -195,7 +195,7 @@ Outer layers depend on inner layers, never the reverse.
 │  Agent           agent/              │  Tool-loop agent
 │  Core/Services   core/               │  Orchestration facades
 │  Middleware      middleware/          │  Provider wrappers
-│  Infrastructure  registry/, schema/, │
+│  Infrastructure  schema/, util/,     │
 │                  util/, upload/, error/  │
 │  Domain          chat/, embed/,       │  Interfaces + types (stdlib only)
 │  Providers       provider/*/          │  Wire implementations
