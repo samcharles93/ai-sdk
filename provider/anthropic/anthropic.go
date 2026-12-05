@@ -303,14 +303,18 @@ func (p *Provider) buildBody(req chat.Request, stream bool) (map[string]any, []c
 			if m.ToolCallID == "" {
 				return nil, nil, fmt.Errorf("anthropic: tool message missing ToolCallID: %w", chat.ErrInvalidRequest)
 			}
-			msgs = append(msgs, wireMessage{
-				Role: "user",
-				Content: []wireContent{{
-					Type:      "tool_result",
-					ToolUseID: m.ToolCallID,
-					Content:   m.Text(),
-				}},
-			})
+			result := wireContent{
+				Type:      "tool_result",
+				ToolUseID: m.ToolCallID,
+				Content:   m.Text(),
+			}
+			// Parallel tool calls arrive as one RoleTool message each, and the
+			// API rejects consecutive user turns, so they share one turn.
+			if n := len(msgs); n > 0 && isToolResultTurn(msgs[n-1]) {
+				msgs[n-1].Content = append(msgs[n-1].Content, result)
+			} else {
+				msgs = append(msgs, wireMessage{Role: "user", Content: []wireContent{result}})
+			}
 		default:
 			msgs = append(msgs, wireMessage{
 				Role:    "user",
@@ -501,6 +505,20 @@ func (p *Provider) buildBody(req chat.Request, stream bool) (map[string]any, []c
 	return body, warnings, nil
 }
 
+// isToolResultTurn reports whether m is a user turn made up entirely of
+// tool_result blocks.
+func isToolResultTurn(m wireMessage) bool {
+	if m.Role != "user" || len(m.Content) == 0 {
+		return false
+	}
+	for _, c := range m.Content {
+		if c.Type != "tool_result" {
+			return false
+		}
+	}
+	return true
+}
+
 // buildUserContent converts a user message's Parts into Anthropic content
 // blocks. It returns any non-fatal warnings about unsupported content.
 func buildUserContent(m chat.Message) ([]wireContent, []chat.Warning) {
@@ -548,6 +566,11 @@ func buildUserContent(m chat.Message) ([]wireContent, []chat.Warning) {
 	return blocks, warnings
 }
 
+// thinkingSignatureKey carries a thinking block's signature on a
+// ReasoningPart's ProviderMetadata, so the block replays unchanged on the next
+// turn.
+const thinkingSignatureKey = "anthropic:thinking_signature"
+
 // buildAssistantContent converts an assistant message's Parts and ToolCalls
 // into Anthropic content blocks.
 func buildAssistantContent(m chat.Message) ([]wireContent, []chat.Warning) {
@@ -560,7 +583,12 @@ func buildAssistantContent(m chat.Message) ([]wireContent, []chat.Warning) {
 				blocks = append(blocks, wireContent{Type: "text", Text: p.Text})
 			}
 		case chat.ReasoningPart:
-			sig, _ := p.ProviderMetadata["anthropic:thinking_signature"].(string)
+			sig, _ := p.ProviderMetadata[thinkingSignatureKey].(string)
+			if sig == "" {
+				// A streamed turn carries the signature on the message's provider
+				// options: it arrives after the text deltas the part is built from.
+				sig, _ = m.ProviderOptions[thinkingSignatureKey].(string)
+			}
 			blocks = append(blocks, wireContent{
 				Type:      "thinking",
 				Thinking:  p.Text,
@@ -695,7 +723,7 @@ func (p *Provider) Chat(ctx context.Context, req chat.Request) (chat.Response, e
 			rp := chat.ReasoningPart{Text: block.Thinking}
 			if block.Signature != "" {
 				rp.ProviderMetadata = map[string]any{
-					"anthropic:thinking_signature": block.Signature,
+					thinkingSignatureKey: block.Signature,
 				}
 			}
 			parts = append(parts, rp)
@@ -739,19 +767,12 @@ func (p *Provider) ChatStream(ctx context.Context, req chat.Request) (chat.Strea
 		reader:          bufio.NewReader(resp.Body),
 		pendingWarnings: warnings,
 		toolBlocks:      make(map[int]*streamToolBlock),
-		thinkingBlocks:  make(map[int]*streamThinkingBlock),
 	}, nil
 }
 
 type streamToolBlock struct {
 	id   string
 	name string
-	args strings.Builder
-}
-
-type streamThinkingBlock struct {
-	thinking  strings.Builder
-	signature strings.Builder
 }
 
 type stream struct {
@@ -759,8 +780,6 @@ type stream struct {
 	reader              *bufio.Reader
 	closed              bool
 	doneEmitted         bool
-	msgID               string
-	msgModel            string
 	inputTokens         int
 	outputTokens        int
 	cachedTokens        int
@@ -769,7 +788,7 @@ type stream struct {
 	sawToolCall         bool
 	pendingWarnings     []chat.Warning
 	toolBlocks          map[int]*streamToolBlock
-	thinkingBlocks      map[int]*streamThinkingBlock
+	thinkingSignature   strings.Builder
 }
 
 // usage folds the stream's accumulated token counts into a [chat.Usage],
@@ -783,6 +802,21 @@ func (s *stream) usage() chat.Usage {
 		CachedTokens:        s.cachedTokens,
 		CacheCreationTokens: s.cacheCreationTokens,
 	}
+}
+
+// finish builds the terminal chunk, carrying the thinking signature collected
+// during the stream so the next step can replay the reasoning part.
+func (s *stream) finish(fr string) chat.Chunk {
+	usage := s.usage()
+	out := chat.Chunk{Done: true, Role: chat.RoleAssistant, FinishReason: fr, Usage: &usage}
+	if sig := s.thinkingSignature.String(); sig != "" {
+		out.ProviderMetadata = map[string]any{thinkingSignatureKey: sig}
+	}
+	if len(s.pendingWarnings) > 0 {
+		out.Warnings = s.pendingWarnings
+		s.pendingWarnings = nil
+	}
+	return out
 }
 
 func (s *stream) Close() error {
@@ -865,12 +899,7 @@ func (s *stream) Next(ctx context.Context) (chat.Chunk, error) {
 			if errors.Is(err, io.EOF) {
 				if !s.doneEmitted {
 					s.doneEmitted = true
-					usage := s.usage()
-					return chat.Chunk{
-						Done:  true,
-						Role:  chat.RoleAssistant,
-						Usage: &usage,
-					}, nil
+					return s.finish(""), nil
 				}
 				return chat.Chunk{}, io.EOF
 			}
@@ -878,27 +907,34 @@ func (s *stream) Next(ctx context.Context) (chat.Chunk, error) {
 		}
 		switch evt.Type {
 		case "message_start":
-			if evt.Message != nil {
-				s.msgID = evt.Message.ID
-				s.msgModel = evt.Message.Model
-				if evt.Message.Usage != nil {
-					s.inputTokens = evt.Message.Usage.InputTokens
-					s.cachedTokens = evt.Message.Usage.CacheReadInputTokens
-					s.cacheCreationTokens = evt.Message.Usage.CacheCreationInputTokens
-				}
+			if evt.Message != nil && evt.Message.Usage != nil {
+				s.inputTokens = evt.Message.Usage.InputTokens
+				s.cachedTokens = evt.Message.Usage.CacheReadInputTokens
+				s.cacheCreationTokens = evt.Message.Usage.CacheCreationInputTokens
 			}
 		case "content_block_start":
-			if evt.ContentBlock != nil {
+			if evt.ContentBlock != nil && evt.ContentBlock.Type == "tool_use" {
 				idx := evt.Index
-				switch evt.ContentBlock.Type {
-				case "tool_use":
-					s.toolBlocks[idx] = &streamToolBlock{
-						id:   evt.ContentBlock.ID,
-						name: evt.ContentBlock.Name,
-					}
-				case "thinking":
-					s.thinkingBlocks[idx] = &streamThinkingBlock{}
+				s.sawToolCall = true
+				s.toolBlocks[idx] = &streamToolBlock{
+					id:   evt.ContentBlock.ID,
+					name: evt.ContentBlock.Name,
 				}
+				// Announce the call here so a tool with no arguments, and so no
+				// input_json_delta, is still emitted.
+				out := chat.Chunk{
+					Role: chat.RoleAssistant,
+					ToolCallDeltas: []chat.ToolCallDelta{{
+						Index: idx,
+						ID:    evt.ContentBlock.ID,
+						Name:  evt.ContentBlock.Name,
+					}},
+				}
+				if len(s.pendingWarnings) > 0 {
+					out.Warnings = s.pendingWarnings
+					s.pendingWarnings = nil
+				}
+				return out, nil
 			}
 		case "content_block_delta":
 			idx := evt.Index
@@ -922,7 +958,6 @@ func (s *stream) Next(ctx context.Context) (chat.Chunk, error) {
 				if tb == nil {
 					continue
 				}
-				tb.args.WriteString(d.PartialJSON)
 				out := chat.Chunk{
 					Role: chat.RoleAssistant,
 					ToolCallDeltas: []chat.ToolCallDelta{{
@@ -938,10 +973,6 @@ func (s *stream) Next(ctx context.Context) (chat.Chunk, error) {
 				}
 				return out, nil
 			case "thinking_delta":
-				tb := s.thinkingBlocks[idx]
-				if tb != nil {
-					tb.thinking.WriteString(d.Thinking)
-				}
 				out := chat.Chunk{
 					ReasoningDelta: d.Thinking,
 					Role:           chat.RoleAssistant,
@@ -952,10 +983,9 @@ func (s *stream) Next(ctx context.Context) (chat.Chunk, error) {
 				}
 				return out, nil
 			case "signature_delta":
-				tb := s.thinkingBlocks[idx]
-				if tb != nil {
-					tb.signature.WriteString(d.Signature)
-				}
+				// Claude streams one thinking block per turn, so a single
+				// signature carries the whole reasoning part core assembles.
+				s.thinkingSignature.WriteString(d.Signature)
 				continue
 			}
 		case "content_block_stop":
@@ -984,18 +1014,7 @@ func (s *stream) Next(ctx context.Context) (chat.Chunk, error) {
 			if s.sawToolCall && (fr == "" || fr == "stop") {
 				fr = "tool_calls"
 			}
-			usage := s.usage()
-			out := chat.Chunk{
-				Done:         true,
-				Role:         chat.RoleAssistant,
-				FinishReason: fr,
-				Usage:        &usage,
-			}
-			if len(s.pendingWarnings) > 0 {
-				out.Warnings = s.pendingWarnings
-				s.pendingWarnings = nil
-			}
-			return out, nil
+			return s.finish(fr), nil
 		case "ping":
 			continue
 		}
