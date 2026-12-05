@@ -247,6 +247,61 @@ func TestEditTool_PopulatesDiffDetails(t *testing.T) {
 	}
 }
 
+func TestEditTool_NilMutationQueue(t *testing.T) {
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "f.txt")
+	if err := os.WriteFile(path, []byte("one\ntwo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tool := NewEditTool(tmp, nil, nil)
+	params := `{"path": "f.txt", "edits": [{"old_text": "two", "new_text": "TWO"}]}`
+	res, err := tool.Execute(context.Background(), jsontext.Value(params), nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("unexpected tool error: %s", res.Content)
+	}
+
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "one\nTWO\n" {
+		t.Fatalf("edit not applied: %q", string(got))
+	}
+}
+
+func TestEditTool_PopulatesDiffDetailsCRLF(t *testing.T) {
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "f.txt")
+	if err := os.WriteFile(path, []byte("one\r\ntwo\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tool := NewEditTool(tmp, NewMutationQueue(), nil)
+	params := `{"path": "f.txt", "edits": [{"old_text": "two", "new_text": "TWO"}]}`
+	res, err := tool.Execute(context.Background(), jsontext.Value(params), nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("unexpected tool error: %s", res.Content)
+	}
+
+	details, ok := res.Details.(DiffDetails)
+	if !ok {
+		t.Fatalf("expected Details to be a DiffDetails, got %T", res.Details)
+	}
+	if details.OldContent != "one\ntwo\n" {
+		t.Fatalf("OldContent mismatch:\ngot:  %q\nwant: %q", details.OldContent, "one\ntwo\n")
+	}
+	if details.NewContent != "one\nTWO\n" {
+		t.Fatalf("NewContent mismatch:\ngot:  %q\nwant: %q", details.NewContent, "one\nTWO\n")
+	}
+}
+
 func TestApplyEdits_ExactMatchPreservesTrailingWhitespace(t *testing.T) {
 	// A single-line old_text is an exact substring match even when the file
 	// line has trailing whitespace, which is preserved around the edit.
