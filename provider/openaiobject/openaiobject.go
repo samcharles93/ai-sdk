@@ -4,12 +4,14 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 
 	"github.com/samcharles93/ai-sdk/chat"
@@ -102,7 +104,7 @@ func buildBody(req object.Request, stream bool) (map[string]any, error) {
 			"json_schema": map[string]any{
 				"name":   "object",
 				"strict": true,
-				"schema": req.Schema,
+				"schema": strictSchema(req.Schema),
 			},
 		}
 	} else {
@@ -112,6 +114,50 @@ func buildBody(req object.Request, stream bool) (map[string]any, error) {
 		body["max_tokens"] = req.MaxTokens
 	}
 	return body, nil
+}
+
+// strictSchema rewrites a JSON Schema into the shape OpenAI's strict mode
+// accepts: every object forbids unknown members and requires every property it
+// declares. A schema derived by schema.FromType satisfies neither, so OpenAI
+// rejects it with HTTP 400. A schema that does not parse is passed through for
+// OpenAI to reject.
+func strictSchema(raw jsontext.Value) jsontext.Value {
+	var decoded any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return raw
+	}
+	strictify(decoded)
+	encoded, _ := json.Marshal(decoded, json.Deterministic(true))
+	return encoded
+}
+
+// strictify rewrites objects in place, descending through every keyword that
+// can carry a subschema. A map-typed object keeps its additionalProperties
+// subschema and strict mode still rejects it, because closing it with false
+// would make the model emit an empty object instead.
+//
+// shortcut: map-typed fields stay unsupported, upgrade when a caller needs one.
+func strictify(node any) {
+	switch n := node.(type) {
+	case map[string]any:
+		if props, ok := n["properties"].(map[string]any); ok {
+			required := make([]string, 0, len(props))
+			for name, prop := range props {
+				required = append(required, name)
+				strictify(prop)
+			}
+			sort.Strings(required)
+			n["additionalProperties"] = false
+			n["required"] = required
+		}
+		for _, key := range []string{"items", "additionalProperties", "prefixItems", "anyOf", "oneOf", "allOf"} {
+			strictify(n[key])
+		}
+	case []any:
+		for _, item := range n {
+			strictify(item)
+		}
+	}
 }
 
 func (p *Provider) newHTTPRequest(ctx context.Context, body map[string]any, stream bool) (*http.Request, error) {
