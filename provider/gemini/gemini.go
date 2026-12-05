@@ -17,7 +17,7 @@ import (
 	"strings"
 
 	"github.com/samcharles93/ai-sdk/chat"
-	errx "github.com/samcharles93/ai-sdk/error"
+	"github.com/samcharles93/ai-sdk/internal/httperr"
 )
 
 // DefaultBaseURL is the base URL used when Config.BaseURL is empty.
@@ -360,32 +360,30 @@ func (p *Provider) buildURL(model, action string) string {
 	return p.baseURL + path + "?" + q
 }
 
+var chatErrors = httperr.Config{
+	Provider: "gemini",
+	Sentinels: httperr.Sentinels{
+		AuthFailed:          chat.ErrAuthFailed,
+		RateLimited:         chat.ErrRateLimited,
+		InvalidRequest:      chat.ErrInvalidRequest,
+		ProviderUnavailable: chat.ErrProviderUnavailable,
+	},
+	// Gemini rejects a bad API key with 400, not 401.
+	Reclassify: func(status int, snippet string) error {
+		if status == http.StatusBadRequest && strings.Contains(snippet, "api key") {
+			return chat.ErrAuthFailed
+		}
+		return nil
+	},
+}
+
 // classifyHTTP maps a non-2xx HTTP response into a typed *errx.ProviderError,
 // stripping the API key from any echoed URL in the snippet.
 func classifyHTTP(resp *http.Response) error {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	snippet := chat.SanitizeErrorBody(body)
 	// Defensive: scrub anything that looks like an api key echo.
-	snippet = scrubKey(snippet)
-
-	var base error
-	retryable := false
-	switch {
-	case resp.StatusCode == 401 || resp.StatusCode == 403:
-		base = chat.ErrAuthFailed
-	case resp.StatusCode == 400 && strings.Contains(strings.ToLower(snippet), "api key"):
-		base = chat.ErrAuthFailed
-	case resp.StatusCode == 429:
-		base = chat.ErrRateLimited
-		retryable = true
-	case resp.StatusCode >= 500:
-		base = chat.ErrProviderUnavailable
-		retryable = true
-	default:
-		base = chat.ErrProviderUnavailable
-		retryable = true
-	}
-	return errx.NewProviderError("gemini", resp, base, snippet, retryable)
+	snippet := scrubKey(chat.SanitizeErrorBody(body))
+	return httperr.Classify(chatErrors, resp, snippet)
 }
 
 func scrubKey(s string) string {

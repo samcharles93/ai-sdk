@@ -12,6 +12,7 @@ import (
 
 	"github.com/samcharles93/ai-sdk/chat"
 	"github.com/samcharles93/ai-sdk/embed"
+	"github.com/samcharles93/ai-sdk/internal/httperr"
 )
 
 const (
@@ -95,9 +96,7 @@ func (p *Provider) Embed(ctx context.Context, req embed.Request) (embed.Response
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		snippet := chat.SanitizeErrorBody(respBody)
-		return embed.Response{}, classifyEmbedHTTPError(resp.StatusCode, snippet)
+		return embed.Response{}, classifyEmbedHTTPError(resp)
 	}
 
 	var wr wireEmbedResponse
@@ -131,19 +130,19 @@ func (p *Provider) Embed(ctx context.Context, req embed.Request) (embed.Response
 	return out, nil
 }
 
-func classifyEmbedHTTPError(code int, body string) error {
-	var base error
-	switch {
-	case code == 401 || code == 403:
-		base = embed.ErrAuthFailed
-	case code == 429:
-		base = embed.ErrRateLimited
-	case code >= 500:
-		base = embed.ErrProviderUnavailable
-	default:
-		base = embed.ErrProviderUnavailable
-	}
-	return fmt.Errorf("openai: status %d: %s: %w", code, body, base)
+var embedErrors = httperr.Config{
+	Provider: "openai",
+	Sentinels: httperr.Sentinels{
+		AuthFailed:          embed.ErrAuthFailed,
+		RateLimited:         embed.ErrRateLimited,
+		InvalidRequest:      embed.ErrInvalidRequest,
+		ProviderUnavailable: embed.ErrProviderUnavailable,
+	},
+}
+
+func classifyEmbedHTTPError(resp *http.Response) error {
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	return httperr.Classify(embedErrors, resp, chat.SanitizeErrorBody(body))
 }
 
 // Compile-time assertion that *Provider satisfies embed.Provider.

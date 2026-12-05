@@ -24,8 +24,8 @@ import (
 
 	"github.com/samcharles93/ai-sdk/chat"
 	"github.com/samcharles93/ai-sdk/embed"
-	errx "github.com/samcharles93/ai-sdk/error"
 	"github.com/samcharles93/ai-sdk/image"
+	"github.com/samcharles93/ai-sdk/internal/httperr"
 )
 
 const (
@@ -341,30 +341,21 @@ func (p *Provider) newChatRequest(ctx context.Context, body map[string]any) (*ht
 	return httpReq, nil
 }
 
+var chatErrors = httperr.Config{
+	Provider: "azure",
+	Sentinels: httperr.Sentinels{
+		AuthFailed:          chat.ErrAuthFailed,
+		RateLimited:         chat.ErrRateLimited,
+		InvalidRequest:      chat.ErrInvalidRequest,
+		ContextLength:       chat.ErrContextLength,
+		ProviderUnavailable: chat.ErrProviderUnavailable,
+	},
+}
+
 // classifyChatError maps an HTTP error response to a wrapped sentinel error.
 func (p *Provider) classifyChatError(resp *http.Response) error {
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	snippet := chat.SanitizeErrorBody(b)
-	var base error
-	retryable := false
-	switch {
-	case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusForbidden:
-		base = chat.ErrAuthFailed
-	case resp.StatusCode == http.StatusTooManyRequests:
-		base = chat.ErrRateLimited
-		retryable = true
-	case resp.StatusCode == http.StatusBadRequest && strings.Contains(strings.ToLower(snippet), "context length"):
-		base = chat.ErrContextLength
-	case resp.StatusCode == http.StatusBadRequest:
-		base = chat.ErrInvalidRequest
-	case resp.StatusCode >= 500:
-		base = chat.ErrProviderUnavailable
-		retryable = true
-	default:
-		base = chat.ErrProviderUnavailable
-		retryable = true
-	}
-	return errx.NewProviderError("azure", resp, base, snippet, retryable)
+	return httperr.Classify(chatErrors, resp, chat.SanitizeErrorBody(b))
 }
 
 // --- Chat (non-streaming) --------------------------------------------------
@@ -658,28 +649,20 @@ type wireEmbedResponse struct {
 	Usage  wireEmbedUsage  `json:"usage"`
 }
 
+var embedErrors = httperr.Config{
+	Provider: "azure",
+	Sentinels: httperr.Sentinels{
+		AuthFailed:          embed.ErrAuthFailed,
+		RateLimited:         embed.ErrRateLimited,
+		InvalidRequest:      embed.ErrInvalidRequest,
+		ProviderUnavailable: embed.ErrProviderUnavailable,
+	},
+}
+
 // classifyEmbedError maps an HTTP error response to a wrapped sentinel error.
 func (p *Provider) classifyEmbedError(resp *http.Response) error {
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	snippet := chat.SanitizeErrorBody(b)
-	var base error
-	retryable := false
-	switch {
-	case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusForbidden:
-		base = embed.ErrAuthFailed
-	case resp.StatusCode == http.StatusTooManyRequests:
-		base = embed.ErrRateLimited
-		retryable = true
-	case resp.StatusCode == http.StatusBadRequest:
-		base = embed.ErrInvalidRequest
-	case resp.StatusCode >= 500:
-		base = embed.ErrProviderUnavailable
-		retryable = true
-	default:
-		base = embed.ErrProviderUnavailable
-		retryable = true
-	}
-	return errx.NewProviderError("azure", resp, base, snippet, retryable)
+	return httperr.Classify(embedErrors, resp, chat.SanitizeErrorBody(b))
 }
 
 // Embed produces embedding vectors for the given inputs.
@@ -755,28 +738,20 @@ type wireImageResponse struct {
 	Data    []wireImageData `json:"data"`
 }
 
+var imageErrors = httperr.Config{
+	Provider: "azure",
+	Sentinels: httperr.Sentinels{
+		AuthFailed:          image.ErrAuthFailed,
+		RateLimited:         image.ErrRateLimited,
+		InvalidRequest:      image.ErrInvalidRequest,
+		ProviderUnavailable: image.ErrProviderUnavailable,
+	},
+}
+
 // classifyImageError maps an HTTP error response to a wrapped sentinel error.
 func (p *Provider) classifyImageError(resp *http.Response) error {
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	snippet := chat.SanitizeErrorBody(b)
-	var base error
-	retryable := false
-	switch {
-	case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusForbidden:
-		base = image.ErrAuthFailed
-	case resp.StatusCode == http.StatusTooManyRequests:
-		base = image.ErrRateLimited
-		retryable = true
-	case resp.StatusCode == http.StatusBadRequest:
-		base = image.ErrInvalidRequest
-	case resp.StatusCode >= 500:
-		base = image.ErrProviderUnavailable
-		retryable = true
-	default:
-		base = image.ErrProviderUnavailable
-		retryable = true
-	}
-	return errx.NewProviderError("azure", resp, base, snippet, retryable)
+	return httperr.Classify(imageErrors, resp, chat.SanitizeErrorBody(b))
 }
 
 // GenerateImage creates one or more images from the given prompt.

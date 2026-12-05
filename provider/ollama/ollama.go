@@ -15,7 +15,7 @@ import (
 	"strings"
 
 	"github.com/samcharles93/ai-sdk/chat"
-	errx "github.com/samcharles93/ai-sdk/error"
+	"github.com/samcharles93/ai-sdk/internal/httperr"
 )
 
 // DefaultBaseURL is the base URL used when Config.BaseURL is empty.
@@ -261,25 +261,19 @@ func (p *Provider) doRequest(ctx context.Context, body ollamaRequest) (*http.Res
 	return resp, nil
 }
 
+var chatErrors = httperr.Config{
+	Provider: "ollama",
+	Sentinels: httperr.Sentinels{
+		AuthFailed:          chat.ErrAuthFailed,
+		RateLimited:         chat.ErrRateLimited,
+		InvalidRequest:      chat.ErrInvalidRequest,
+		ProviderUnavailable: chat.ErrProviderUnavailable,
+	},
+}
+
 func classifyStatus(resp *http.Response) error {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	snippet := chat.SanitizeErrorBody(body)
-	var base error
-	retryable := false
-	switch {
-	case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusForbidden:
-		base = chat.ErrAuthFailed
-	case resp.StatusCode == http.StatusTooManyRequests:
-		base = chat.ErrRateLimited
-		retryable = true
-	case resp.StatusCode >= 500:
-		base = chat.ErrProviderUnavailable
-		retryable = true
-	default:
-		base = chat.ErrProviderUnavailable
-		retryable = true
-	}
-	return errx.NewProviderError("ollama", resp, base, snippet, retryable)
+	return httperr.Classify(chatErrors, resp, chat.SanitizeErrorBody(body))
 }
 
 // Chat performs a non-streaming chat completion against Ollama's /api/chat.

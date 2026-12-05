@@ -24,8 +24,8 @@ import (
 	"time"
 
 	"github.com/samcharles93/ai-sdk/chat"
-	errx "github.com/samcharles93/ai-sdk/error"
 	"github.com/samcharles93/ai-sdk/image"
+	"github.com/samcharles93/ai-sdk/internal/httperr"
 	"github.com/samcharles93/ai-sdk/music"
 	"github.com/samcharles93/ai-sdk/speech"
 	"github.com/samcharles93/ai-sdk/video"
@@ -277,7 +277,7 @@ func parseDuration(s string) (int, error) {
 // create submits a generation job and returns the task ID MiniMax assigned.
 func (p *Provider) create(ctx context.Context, body map[string]any) (string, error) {
 	var out wireCreateResponse
-	if err := p.doJSON(ctx, http.MethodPost, "/v2/video_generation", body, &out, videoSentinels); err != nil {
+	if err := p.doJSON(ctx, http.MethodPost, "/v2/video_generation", body, &out, videoErrors); err != nil {
 		return "", err
 	}
 	if out.TaskID == "" {
@@ -338,7 +338,7 @@ func (t wireTaskStatus) errorMessage() string {
 func (p *Provider) query(ctx context.Context, taskID string) (wireTaskStatus, error) {
 	var out wireQueryResponse
 	path := "/v2/query/video_generation/" + taskID
-	if err := p.doJSON(ctx, http.MethodGet, path, nil, &out, videoSentinels); err != nil {
+	if err := p.doJSON(ctx, http.MethodGet, path, nil, &out, videoErrors); err != nil {
 		return wireTaskStatus{}, err
 	}
 	return out.Task, nil
@@ -357,9 +357,9 @@ type apiError struct {
 // doJSON issues one request and decodes a 200 response into out. A non-200
 // response is classified into a typed ProviderError carrying MiniMax's own
 // message when present, so a create/query failure is never reported as a bare
-// HTTP status. base maps a status code to the domain sentinel of the caller
-// (video, speech, or image).
-func (p *Provider) doJSON(ctx context.Context, method, path string, body, out any, base sentinelSet) error {
+// HTTP status. cfg carries the sentinels of the domain the caller serves
+// (video, speech, image, or music).
+func (p *Provider) doJSON(ctx context.Context, method, path string, body, out any, cfg httperr.Config) error {
 	var reader io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
@@ -405,46 +405,36 @@ func (p *Provider) doJSON(ctx context.Context, method, path string, body, out an
 	if msg == "" {
 		msg = chat.SanitizeErrorBody(data)
 	}
-	return errx.NewProviderError("minimax", resp, base.base(resp.StatusCode), msg, retryable(resp.StatusCode))
-}
-
-// sentinelSet holds the three status-mapped sentinels a domain uses so the
-// shared doJSON can classify failures without knowing which domain
-// (video/speech/image) the caller serves.
-type sentinelSet struct {
-	auth        error
-	rateLimited error
-	unavailable error
-}
-
-// base maps a MiniMax HTTP status code to the domain sentinel.
-func (s sentinelSet) base(code int) error {
-	switch code {
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return s.auth
-	case http.StatusPaymentRequired, http.StatusTooManyRequests:
-		return s.rateLimited
-	default:
-		return s.unavailable
-	}
+	return httperr.Classify(cfg, resp, msg)
 }
 
 // Domain sentinel sets for the domains the minimax provider implements.
 var (
-	videoSentinels  = sentinelSet{video.ErrAuthFailed, video.ErrRateLimited, video.ErrProviderUnavailable}
-	speechSentinels = sentinelSet{speech.ErrAuthFailed, speech.ErrRateLimited, speech.ErrProviderUnavailable}
-	imageSentinels  = sentinelSet{image.ErrAuthFailed, image.ErrRateLimited, image.ErrProviderUnavailable}
-	musicSentinels  = sentinelSet{music.ErrAuthFailed, music.ErrRateLimited, music.ErrProviderUnavailable}
+	videoErrors  = minimaxErrors(video.ErrAuthFailed, video.ErrRateLimited, video.ErrInvalidRequest, video.ErrProviderUnavailable)
+	speechErrors = minimaxErrors(speech.ErrAuthFailed, speech.ErrRateLimited, speech.ErrInvalidRequest, speech.ErrProviderUnavailable)
+	imageErrors  = minimaxErrors(image.ErrAuthFailed, image.ErrRateLimited, image.ErrInvalidRequest, image.ErrProviderUnavailable)
+	musicErrors  = minimaxErrors(music.ErrAuthFailed, music.ErrRateLimited, music.ErrInvalidRequest, music.ErrProviderUnavailable)
 )
 
-// retryable reports whether a status code represents a transient failure
-// worth retrying. 402 (insufficient balance) is not retried, since retrying
-// cannot replenish the balance.
-func retryable(code int) bool {
-	if code == http.StatusTooManyRequests {
-		return true
+func minimaxErrors(authFailed, rateLimited, invalidRequest, unavailable error) httperr.Config {
+	return httperr.Config{
+		Provider: "minimax",
+		Sentinels: httperr.Sentinels{
+			AuthFailed:          authFailed,
+			RateLimited:         rateLimited,
+			InvalidRequest:      invalidRequest,
+			ProviderUnavailable: unavailable,
+		},
+		// MiniMax answers an exhausted balance with 402. A retry cannot
+		// replenish it, but callers handle it as quota exhaustion rather than
+		// as a malformed request.
+		Reclassify: func(status int, _ string) error {
+			if status == http.StatusPaymentRequired {
+				return rateLimited
+			}
+			return nil
+		},
 	}
-	return code >= 500
 }
 
 // Compile-time assertion that *Provider satisfies video.Provider.

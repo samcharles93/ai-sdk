@@ -7,7 +7,7 @@ import (
 	"context"
 	"net/http"
 
-	errx "github.com/samcharles93/ai-sdk/error"
+	"github.com/samcharles93/ai-sdk/internal/httperr"
 	"github.com/samcharles93/ai-sdk/internal/whisper"
 	"github.com/samcharles93/ai-sdk/transcribe"
 )
@@ -25,14 +25,20 @@ func (p *Provider) Transcribe(ctx context.Context, req transcribe.TranscribeRequ
 	}, req)
 }
 
+var transcriptionErrors = httperr.Config{
+	Provider: "groq",
+	Sentinels: httperr.Sentinels{
+		AuthFailed:          transcribe.ErrAuthFailed,
+		RateLimited:         transcribe.ErrRateLimited,
+		InvalidRequest:      transcribe.ErrInvalidRequest,
+		ProviderUnavailable: transcribe.ErrProviderUnavailable,
+	},
+}
+
 // classifyTranscriptionHTTPError builds the typed ProviderError Groq returns
-// for a non-2xx response. The status→sentinel mapping is shared via
-// whisper.ErrorForStatus; only the retryable flag and the typed wrapper differ
-// from the default (plain) classification.
+// for a non-2xx response.
 func classifyTranscriptionHTTPError(resp *http.Response, snippet string) error {
-	base := whisper.ErrorForStatus(resp.StatusCode)
-	retryable := resp.StatusCode != http.StatusUnauthorized && resp.StatusCode != http.StatusForbidden
-	return errx.NewProviderError("groq", resp, base, snippet, retryable)
+	return httperr.Classify(transcriptionErrors, resp, snippet)
 }
 
 // Compile-time assertion that *Provider satisfies transcribe.Provider.

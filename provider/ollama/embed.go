@@ -10,7 +10,7 @@ import (
 
 	"github.com/samcharles93/ai-sdk/chat"
 	"github.com/samcharles93/ai-sdk/embed"
-	errx "github.com/samcharles93/ai-sdk/error"
+	"github.com/samcharles93/ai-sdk/internal/httperr"
 )
 
 type ollamaEmbedRequest struct {
@@ -24,25 +24,19 @@ type ollamaEmbedResponse struct {
 	PromptEvalCount int         `json:"prompt_eval_count"`
 }
 
+var embedErrors = httperr.Config{
+	Provider: "ollama",
+	Sentinels: httperr.Sentinels{
+		AuthFailed:          embed.ErrAuthFailed,
+		RateLimited:         embed.ErrRateLimited,
+		InvalidRequest:      embed.ErrInvalidRequest,
+		ProviderUnavailable: embed.ErrProviderUnavailable,
+	},
+}
+
 func classifyEmbedStatus(resp *http.Response) error {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	snippet := chat.SanitizeErrorBody(body)
-	var base error
-	retryable := false
-	switch {
-	case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusForbidden:
-		base = embed.ErrAuthFailed
-	case resp.StatusCode == http.StatusTooManyRequests:
-		base = embed.ErrRateLimited
-		retryable = true
-	case resp.StatusCode >= 500:
-		base = embed.ErrProviderUnavailable
-		retryable = true
-	default:
-		base = embed.ErrProviderUnavailable
-		retryable = true
-	}
-	return errx.NewProviderError("ollama", resp, base, snippet, retryable)
+	return httperr.Classify(embedErrors, resp, chat.SanitizeErrorBody(body))
 }
 
 // Embed produces one embedding vector per entry in req.Inputs by calling

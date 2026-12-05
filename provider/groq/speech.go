@@ -4,7 +4,7 @@ import (
 	"context"
 	"net/http"
 
-	errx "github.com/samcharles93/ai-sdk/error"
+	"github.com/samcharles93/ai-sdk/internal/httperr"
 	"github.com/samcharles93/ai-sdk/internal/tts"
 	"github.com/samcharles93/ai-sdk/speech"
 )
@@ -42,31 +42,20 @@ func (p *Provider) GenerateSpeech(ctx context.Context, req speech.GenerateSpeech
 	}, req)
 }
 
+var speechErrors = httperr.Config{
+	Provider: "groq",
+	Sentinels: httperr.Sentinels{
+		AuthFailed:          speech.ErrAuthFailed,
+		RateLimited:         speech.ErrRateLimited,
+		InvalidRequest:      speech.ErrInvalidRequest,
+		ProviderUnavailable: speech.ErrProviderUnavailable,
+	},
+}
+
 // classifySpeechHTTPError builds the typed ProviderError Groq returns for a
-// non-2xx speech response. The status mapping mirrors the chat classifier:
-// authentication failures and invalid requests are terminal, rate limits and
-// server-side failures are retryable. Note this deliberately differs from the
-// transcribe classifier, which treats a 400 as retryable; on the speech path a
-// 400 means the voice or format is invalid, so retrying cannot succeed.
+// non-2xx speech response.
 func classifySpeechHTTPError(resp *http.Response, snippet string) error {
-	var base error
-	retryable := false
-	switch {
-	case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusForbidden:
-		base = speech.ErrAuthFailed
-	case resp.StatusCode == http.StatusTooManyRequests:
-		base = speech.ErrRateLimited
-		retryable = true
-	case resp.StatusCode == http.StatusBadRequest:
-		base = speech.ErrInvalidRequest
-	case resp.StatusCode >= 500:
-		base = speech.ErrProviderUnavailable
-		retryable = true
-	default:
-		base = speech.ErrProviderUnavailable
-		retryable = true
-	}
-	return errx.NewProviderError("groq", resp, base, snippet, retryable)
+	return httperr.Classify(speechErrors, resp, snippet)
 }
 
 // Compile-time assertion that *Provider satisfies speech.Provider.

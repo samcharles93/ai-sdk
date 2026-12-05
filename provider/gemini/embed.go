@@ -13,7 +13,7 @@ import (
 
 	"github.com/samcharles93/ai-sdk/chat"
 	"github.com/samcharles93/ai-sdk/embed"
-	errx "github.com/samcharles93/ai-sdk/error"
+	"github.com/samcharles93/ai-sdk/internal/httperr"
 )
 
 var _ embed.Provider = (*Provider)(nil)
@@ -43,32 +43,30 @@ type embedWireResponse struct {
 	Embeddings []embedWireValues `json:"embeddings"`
 }
 
+var embedErrors = httperr.Config{
+	Provider: "gemini",
+	Sentinels: httperr.Sentinels{
+		AuthFailed:          embed.ErrAuthFailed,
+		RateLimited:         embed.ErrRateLimited,
+		InvalidRequest:      embed.ErrInvalidRequest,
+		ProviderUnavailable: embed.ErrProviderUnavailable,
+	},
+	// Gemini rejects a bad API key with 400, not 401.
+	Reclassify: func(status int, snippet string) error {
+		if status == http.StatusBadRequest && strings.Contains(snippet, "api key") {
+			return embed.ErrAuthFailed
+		}
+		return nil
+	},
+}
+
 // classifyEmbedHTTP maps a non-2xx HTTP response into a typed
 // *errx.ProviderError, stripping the API key from any echoed URL in the
 // snippet.
 func classifyEmbedHTTP(resp *http.Response) error {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	snippet := chat.SanitizeErrorBody(body)
-	snippet = scrubKey(snippet)
-
-	var base error
-	retryable := false
-	switch {
-	case resp.StatusCode == 401 || resp.StatusCode == 403:
-		base = embed.ErrAuthFailed
-	case resp.StatusCode == 400 && strings.Contains(strings.ToLower(snippet), "api key"):
-		base = embed.ErrAuthFailed
-	case resp.StatusCode == 429:
-		base = embed.ErrRateLimited
-		retryable = true
-	case resp.StatusCode >= 500:
-		base = embed.ErrProviderUnavailable
-		retryable = true
-	default:
-		base = embed.ErrProviderUnavailable
-		retryable = true
-	}
-	return errx.NewProviderError("gemini", resp, base, snippet, retryable)
+	snippet := scrubKey(chat.SanitizeErrorBody(body))
+	return httperr.Classify(embedErrors, resp, snippet)
 }
 
 // Embed produces one embedding vector per entry in req.Inputs, in the same order.

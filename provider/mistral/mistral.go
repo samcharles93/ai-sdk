@@ -13,7 +13,7 @@ import (
 
 	"github.com/samcharles93/ai-sdk/chat"
 	"github.com/samcharles93/ai-sdk/embed"
-	errx "github.com/samcharles93/ai-sdk/error"
+	"github.com/samcharles93/ai-sdk/internal/httperr"
 )
 
 // DefaultBaseURL is the base URL used when Config.BaseURL is empty.
@@ -301,30 +301,21 @@ func (p *Provider) newHTTPRequest(ctx context.Context, body map[string]any, path
 	return httpReq, nil
 }
 
+var chatErrors = httperr.Config{
+	Provider: "mistral",
+	Sentinels: httperr.Sentinels{
+		AuthFailed:          chat.ErrAuthFailed,
+		RateLimited:         chat.ErrRateLimited,
+		InvalidRequest:      chat.ErrInvalidRequest,
+		ContextLength:       chat.ErrContextLength,
+		ProviderUnavailable: chat.ErrProviderUnavailable,
+	},
+}
+
 // classifyHTTPError maps an HTTP error response to a wrapped sentinel error.
 func classifyHTTPError(resp *http.Response) error {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	snippet := chat.SanitizeErrorBody(body)
-	var base error
-	retryable := false
-	switch {
-	case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusForbidden:
-		base = chat.ErrAuthFailed
-	case resp.StatusCode == http.StatusTooManyRequests:
-		base = chat.ErrRateLimited
-		retryable = true
-	case resp.StatusCode == http.StatusBadRequest && strings.Contains(strings.ToLower(snippet), "context length"):
-		base = chat.ErrContextLength
-	case resp.StatusCode == http.StatusBadRequest:
-		base = chat.ErrInvalidRequest
-	case resp.StatusCode >= 500:
-		base = chat.ErrProviderUnavailable
-		retryable = true
-	default:
-		base = chat.ErrProviderUnavailable
-		retryable = true
-	}
-	return errx.NewProviderError("mistral", resp, base, snippet, retryable)
+	return httperr.Classify(chatErrors, resp, chat.SanitizeErrorBody(body))
 }
 
 // --- Chat (non-streaming) ------------------------------------------------
