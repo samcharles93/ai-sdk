@@ -16,6 +16,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"log/slog"
 	"net"
@@ -32,6 +33,13 @@ import (
 const (
 	oauthDefaultTimeout = 5 * time.Minute
 	tokenCacheDir       = "oauth"
+
+	// tokenExpirySkew retires a cached token before the provider's own
+	// expiry so a request is never sent with a token about to lapse.
+	tokenExpirySkew = time.Minute
+
+	// defaultTokenLifetime applies when the token endpoint omits expires_in.
+	defaultTokenLifetime = time.Hour
 )
 
 // OAuthPKCEResolver is the built-in AuthResolver for AuthTypeOAuthPKCE.
@@ -59,7 +67,7 @@ func (r *OAuthPKCEResolver) Resolve(ctx context.Context, cfg ProviderConfig) (Au
 	}
 
 	cached, err := r.loadCachedToken(cfg)
-	if err == nil && cached.AccessToken != "" && time.Now().Before(cached.Expiry) {
+	if err == nil && cached.valid() {
 		slog.Debug("using cached OAuth token", "provider", cfg.ID, "expires", cached.Expiry.Format(time.RFC3339))
 		return AuthResult{Token: cached.AccessToken}, nil
 	}
@@ -72,23 +80,23 @@ func (r *OAuthPKCEResolver) Resolve(ctx context.Context, cfg ProviderConfig) (Au
 	if err := r.saveCachedToken(cfg, token); err != nil {
 		slog.Warn("could not cache OAuth token", "provider", cfg.ID, "err", err)
 	}
-	return AuthResult{Token: token}, nil
+	return AuthResult{Token: token.AccessToken}, nil
 }
 
-func (r *OAuthPKCEResolver) runBrowserAuthFlow(ctx context.Context, cfg ProviderConfig) (string, error) {
+func (r *OAuthPKCEResolver) runBrowserAuthFlow(ctx context.Context, cfg ProviderConfig) (*tokenCache, error) {
 	pkce, err := newPKCEPair()
 	if err != nil {
-		return "", fmt.Errorf("oauth_pkce: generating PKCE: %w", err)
+		return nil, fmt.Errorf("oauth_pkce: generating PKCE: %w", err)
 	}
 	state, err := randomURLSafe(16)
 	if err != nil {
-		return "", fmt.Errorf("oauth_pkce: generating state: %w", err)
+		return nil, fmt.Errorf("oauth_pkce: generating state: %w", err)
 	}
 
 	listenConfig := net.ListenConfig{}
 	listener, err := listenConfig.Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
-		return "", fmt.Errorf("oauth_pkce: binding callback listener: %w", err)
+		return nil, fmt.Errorf("oauth_pkce: binding callback listener: %w", err)
 	}
 	defer listener.Close()
 
@@ -135,7 +143,7 @@ func (r *OAuthPKCEResolver) runBrowserAuthFlow(ctx context.Context, cfg Provider
 
 		if code != "" && callbackState == state {
 			w.Header().Set("Content-Type", "text/html")
-			fmt.Fprint(w, `<html><body><h2>Login complete — you can close this window.</h2><script>window.close();</script></body></html>`)
+			fmt.Fprint(w, `<html><body><h2>Login complete, you can close this window.</h2><script>window.close();</script></body></html>`)
 			resultCh <- callbackResult{code: code}
 			return
 		}
@@ -146,11 +154,12 @@ func (r *OAuthPKCEResolver) runBrowserAuthFlow(ctx context.Context, cfg Provider
 		}
 		w.Header().Set("Content-Type", "text/html")
 		w.WriteHeader(http.StatusBadRequest)
-		fmt.Fprintf(w, `<html><body><h2>Login failed: %s</h2></body></html>`, msg)
+		fmt.Fprintf(w, `<html><body><h2>Login failed: %s</h2></body></html>`, html.EscapeString(msg))
 		resultCh <- callbackResult{err: fmt.Errorf("OAuth callback error: %s", msg)}
 	})
 
 	server := &http.Server{Handler: mux}
+	defer server.Close()
 	go func() {
 		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Warn("callback server stopped unexpectedly", "err", err)
@@ -164,17 +173,16 @@ func (r *OAuthPKCEResolver) runBrowserAuthFlow(ctx context.Context, cfg Provider
 	select {
 	case result = <-resultCh:
 	case <-ctx.Done():
-		return "", fmt.Errorf("oauth_pkce: login timed out (waited %s)", oauthDefaultTimeout)
+		return nil, fmt.Errorf("oauth_pkce: login timed out (waited %s)", oauthDefaultTimeout)
 	}
-	_ = server.Close()
 
 	if result.err != nil {
-		return "", result.err
+		return nil, result.err
 	}
 	return r.exchangeCode(ctx, cfg, result.code, redirectURI, pkce.Verifier)
 }
 
-func (r *OAuthPKCEResolver) exchangeCode(ctx context.Context, cfg ProviderConfig, code, redirectURI, verifier string) (string, error) {
+func (r *OAuthPKCEResolver) exchangeCode(ctx context.Context, cfg ProviderConfig, code, redirectURI, verifier string) (*tokenCache, error) {
 	form := url.Values{
 		"grant_type":    {"authorization_code"},
 		"code":          {code},
@@ -188,7 +196,7 @@ func (r *OAuthPKCEResolver) exchangeCode(ctx context.Context, cfg ProviderConfig
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.Auth.TokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		return "", fmt.Errorf("oauth_pkce: token request: %w", err)
+		return nil, fmt.Errorf("oauth_pkce: token request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
@@ -197,16 +205,18 @@ func (r *OAuthPKCEResolver) exchangeCode(ctx context.Context, cfg ProviderConfig
 		req.SetBasicAuth(cfg.Auth.ClientID, "")
 	}
 
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := cfg.httpClient().Do(req)
 	if err != nil {
-		return "", fmt.Errorf("oauth_pkce: token exchange: %w", err)
+		return nil, fmt.Errorf("oauth_pkce: token exchange: %w", err)
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return "", fmt.Errorf("oauth_pkce: reading token response: %w", err)
+		return nil, fmt.Errorf("oauth_pkce: reading token response: %w", err)
+	}
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return nil, fmt.Errorf("oauth_pkce: token exchange returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
 	var tokenResp struct {
@@ -216,24 +226,36 @@ func (r *OAuthPKCEResolver) exchangeCode(ctx context.Context, cfg ProviderConfig
 		ErrorDesc   string `json:"error_description"`
 	}
 	if err := json.Unmarshal(body, &tokenResp); err != nil {
-		return "", fmt.Errorf("oauth_pkce: decoding token response: %w", err)
+		return nil, fmt.Errorf("oauth_pkce: decoding token response: %w", err)
 	}
 
 	if tokenResp.Error != "" {
-		return "", fmt.Errorf("oauth_pkce: token exchange returned %s: %s", tokenResp.Error, tokenResp.ErrorDesc)
+		return nil, fmt.Errorf("oauth_pkce: token exchange returned %s: %s", tokenResp.Error, tokenResp.ErrorDesc)
 	}
 	if tokenResp.AccessToken == "" {
-		return "", errors.New("oauth_pkce: token exchange returned no access_token")
+		return nil, errors.New("oauth_pkce: token exchange returned no access_token")
 	}
 
-	slog.Debug("OAuth token obtained", "provider", cfg.ID)
-	return tokenResp.AccessToken, nil
+	lifetime := defaultTokenLifetime
+	if tokenResp.ExpiresIn > 0 {
+		lifetime = time.Duration(tokenResp.ExpiresIn) * time.Second
+		if lifetime > tokenExpirySkew {
+			lifetime -= tokenExpirySkew
+		}
+	}
+
+	slog.Debug("OAuth token obtained", "provider", cfg.ID, "lifetime", lifetime)
+	return &tokenCache{AccessToken: tokenResp.AccessToken, Expiry: time.Now().Add(lifetime)}, nil
 }
 
 type tokenCache struct {
-	AccessToken  string    `json:"access_token"`
-	RefreshToken string    `json:"refresh_token,omitempty"`
-	Expiry       time.Time `json:"expiry"`
+	AccessToken string    `json:"access_token"`
+	Expiry      time.Time `json:"expiry"`
+}
+
+// valid reports whether the cached token is present and unexpired.
+func (c *tokenCache) valid() bool {
+	return c.AccessToken != "" && time.Now().Before(c.Expiry)
 }
 
 func (r *OAuthPKCEResolver) cacheDir() string {
@@ -266,14 +288,17 @@ func (r *OAuthPKCEResolver) loadCachedToken(cfg ProviderConfig) (*tokenCache, er
 	return &cache, nil
 }
 
-func (r *OAuthPKCEResolver) saveCachedToken(cfg ProviderConfig, accessToken string) error {
+// tokenValid reports whether the token cached for cfg is still usable.
+// Runtime consults it to drop provider sets built from an expired token.
+func (r *OAuthPKCEResolver) tokenValid(cfg ProviderConfig) bool {
+	cached, err := r.loadCachedToken(cfg)
+	return err == nil && cached.valid()
+}
+
+func (r *OAuthPKCEResolver) saveCachedToken(cfg ProviderConfig, cache *tokenCache) error {
 	dir := r.cacheDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
-	}
-	cache := &tokenCache{
-		AccessToken: accessToken,
-		Expiry:      time.Now().Add(23 * time.Hour),
 	}
 	data, err := json.Marshal(cache)
 	if err != nil {
