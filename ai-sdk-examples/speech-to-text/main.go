@@ -1,13 +1,9 @@
-// Command speech-to-text demonstrates the transcription API pattern
-// using the AI SDK.
-//
-// This example shows the API pattern for audio transcription. It currently
-// prints a placeholder because no provider in this SDK implements
-// transcribe.Provider. Provider authors can implement the interface to
-// enable the pattern shown here.
+// Command speech-to-text transcribes a generated test tone with OpenAI
+// Whisper through transcribe.Provider. Groq implements the same interface if
+// you'd rather point it at a different endpoint.
 //
 //	Usage:
-//	  go run ./ai-sdk-examples/speech-to-text/
+//	  OPENAI_API_KEY=... go run ./ai-sdk-examples/speech-to-text/
 package main
 
 import (

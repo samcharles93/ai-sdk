@@ -1,14 +1,18 @@
-// Command minimax-video demonstrates the reference MiniMax provider, wired
-// through the ai-sdk runtime the way an operator (or archie) would for a
-// provider that is not in the models.dev catalog.
+// Command minimax-video submits a text-to-video job to MiniMax through the
+// ai-sdk runtime, the way an operator (or archie) wires a provider.
 //
-// MiniMax is registered as the built-in "minimax" provider class and, besides
-// this video example, serves chat (OpenAI-compatible), image, and speech. It
-// resolves only when the runtime config supplies a provider entry with model
-// IDs (e.g. MiniMax-H3, image-01, speech-2.8-hd) and an API key. If
-// MINIMAX_API_KEY is set, it submits a short text-to-video job (which may take
-// minutes, polling internally). Otherwise it prints the config + resolve
-// pattern for reference.
+// models.dev does publish minimax, but only as its Anthropic-compatible
+// entry: npm "@ai-sdk/anthropic" against https://api.minimax.io/anthropic/v1.
+// A runtime that leaves Class and BaseURL blank therefore resolves minimax as
+// the "anthropic" class pointing at the Anthropic path, and that class serves
+// chat alone. Setting both explicitly below is what reaches the native
+// endpoints. The minimax class serves chat (OpenAI-compatible), image,
+// speech, video and music, each with its own model ID (for example MiniMax-H3,
+// image-01, speech-2.8-hd).
+//
+// With MINIMAX_API_KEY set it submits a short text-to-video job, which can take
+// minutes and polls internally. Without the key it prints the config and
+// resolve pattern for reference.
 //
 //	Usage:
 //	  MINIMAX_API_KEY=... go run ./ai-sdk-examples/minimax-video/
@@ -41,9 +45,9 @@ func run() error {
 	// Register the built-in provider classes (includes minimax) once at startup.
 	runtime.RegisterBuiltinClasses()
 
-	// A non-catalog provider is wired by config: class "minimax", a model ID,
-	// and the API key. This is the custom-class pattern the reference provider
-	// demonstrates for archie adoption.
+	// The class and base URL are set by config, not inherited from the catalog;
+	// see the package comment above. This is the custom-class pattern the
+	// reference provider demonstrates for archie adoption.
 	cfg := runtime.Config{
 		Providers: map[string]runtime.ProviderConfig{
 			"minimax": {
@@ -76,9 +80,9 @@ func printDocs() {
 	fmt.Println("MiniMax Video Generation — reference provider (runtime config pattern):")
 	fmt.Println("  MINIMAX_API_KEY=... go run ./ai-sdk-examples/minimax-video/")
 	fmt.Println()
-	fmt.Println("MiniMax is a built-in provider class ('minimax', CapabilityVideo) but is not")
-	fmt.Println("published in the models.dev catalog, so it resolves only when the runtime")
-	fmt.Println("config supplies a provider entry (class 'minimax', a model ID, and its API key).")
+	fmt.Println("models.dev lists minimax only as its Anthropic-compatible entry, so the")
+	fmt.Println("class and base URL are set explicitly to reach the native video API:")
+	fmt.Println("the catalog would otherwise send you to the anthropic class, which has no video.")
 	fmt.Println()
 	fmt.Println("Config + resolve pattern:")
 	fmt.Println("  runtime.RegisterBuiltinClasses()  // includes minimax")
@@ -93,8 +97,8 @@ func printDocs() {
 	fmt.Println("Note: video generation is expensive and may take minutes to complete.")
 	fmt.Println("The provider handles the submit-and-poll loop internally.")
 	fmt.Println()
-	fmt.Println("MiniMax also serves chat (OpenAI-compatible), image, and speech through the")
-	fmt.Println("same runtime config: rt.Chat/rt.Image/rt.Speech with the appropriate model refs.")
+	fmt.Println("MiniMax also serves chat (OpenAI-compatible), image, speech and music through")
+	fmt.Println("the same runtime config: rt.Chat/rt.Image/rt.Speech/rt.Music with the right model refs.")
 	fmt.Println()
 	fmt.Println("For a provider not shipped here, register a custom runtime.ProviderClass")
 	fmt.Println("and return a ProviderSet with the domain interface(s) you implement.")

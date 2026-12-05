@@ -19,6 +19,9 @@ Example programs demonstrating the Go AI SDK.
 | minimax-music | Music generation with the reference MiniMax provider via the runtime config pattern (`MINIMAX_API_KEY`) or informational without | `MINIMAX_API_KEY` (optional) | `go run ./ai-sdk-examples/minimax-music/` |
 | minimax-video | Video generation with the reference MiniMax provider via the runtime config pattern (`MINIMAX_API_KEY`) or informational without | `MINIMAX_API_KEY` (optional) | `go run ./ai-sdk-examples/minimax-video/` |
 | video-generation | Video generation with xAI grok-imagine-video (`XAI_API_KEY`) or informational without | `XAI_API_KEY` (optional) | `go run ./ai-sdk-examples/video-generation/` |
+| headless-toolkit | Toolkit read/write/edit/shell/grep/find tools jailed to a scratch directory, auto-approved by `HeadlessBridge` in place of a UI | `ANTHROPIC_API_KEY` | `go run ./ai-sdk-examples/headless-toolkit/ [model-ref]` |
+| runtime-custom-class | Register a custom `runtime.ProviderClass` for a backend the built-in classes don't cover | — | `go run ./ai-sdk-examples/runtime-custom-class/` |
+| runtime-custom-provider | Configure a custom OpenAI-compatible endpoint against a local mock server and stream through it | — | `go run ./ai-sdk-examples/runtime-custom-provider/` |
 
 ## Concepts Demonstrated
 
@@ -34,7 +37,7 @@ Example programs demonstrating the Go AI SDK.
 - **runtime** — Provider resolution, capability gating, and switching (multi-provider)
 - **middleware** — Retry with exponential backoff, circuit breaker, and telemetry tracing (production-setup)
 - **informational examples** — API pattern documentation when providers or keys are unavailable (image-generation, object-generation, video-generation, minimax-video)
-- **runtime config / custom class** — Wiring a non-catalog provider (minimax) through the runtime config (minimax-video, runtime-custom-provider)
+- **runtime config / custom class** — Wiring a provider whose catalog entry doesn't fit it (minimax) through the runtime config (minimax-video, runtime-custom-class, runtime-custom-provider)
 
 ## Provider Support
 
