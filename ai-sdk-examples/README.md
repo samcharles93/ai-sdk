@@ -11,7 +11,7 @@ Example programs demonstrating the Go AI SDK.
 | embedding | Generate embeddings with OpenAI and compute cosine similarity between vectors | `OPENAI_API_KEY` | `go run ./ai-sdk-examples/embedding/` |
 | image-generation | Image generation with TogetherAI Flux (`TOGETHER_API_KEY`) or informational without | `TOGETHER_API_KEY` (optional) | `go run ./ai-sdk-examples/image-generation/` |
 | multi-provider | Resolve several providers through one runtime and switch between them for chat, embedding, and reranking | `OPENAI_API_KEY`, `COHERE_API_KEY` | `go run ./ai-sdk-examples/multi-provider/` |
-| object-generation | Structured JSON output API pattern reference (no provider implements object.Provider yet) | — | `go run ./ai-sdk-examples/object-generation/` |
+| object-generation | Structured JSON output: `core.GenerateTypedObject` derives the schema from a Go struct and decodes the reply into it via `provider/openaiobject` | `OPENAI_API_KEY` | `go run ./ai-sdk-examples/object-generation/` |
 | production-setup | Production middleware pipeline: telemetry tracing, exponential-backoff retry, and circuit breaker | `OPENAI_API_KEY` | `go run ./ai-sdk-examples/production-setup/ "prompt"` |
 | rerank | Document reranking with Cohere for RAG and search quality improvement | `COHERE_API_KEY` | `go run ./ai-sdk-examples/rerank/` |
 | speech-to-text | Audio transcription with OpenAI Whisper — generates test tone and transcribes it | `OPENAI_API_KEY` | `go run ./ai-sdk-examples/speech-to-text/` |
