@@ -345,3 +345,47 @@ func TestRuntimeMissingProvider(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// TestMergeModelInfoWithConfigExtra covers per-model Extra surviving the merge
+// onto catalog metadata, and that a config entry wins a key collision.
+func TestMergeModelInfoWithConfigExtra(t *testing.T) {
+	tests := []struct {
+		name  string
+		base  map[string]any
+		extra map[string]any
+		want  map[string]any
+	}{
+		{
+			name:  "config extra reaches a catalog model",
+			extra: map[string]any{"deployment": "model-dep"},
+			want:  map[string]any{"deployment": "model-dep"},
+		},
+		{
+			name:  "config extra wins a collision",
+			base:  map[string]any{"deployment": "catalog-dep", "api_version": "v1"},
+			extra: map[string]any{"deployment": "model-dep"},
+			want:  map[string]any{"deployment": "model-dep", "api_version": "v1"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			info := mergeModelInfoWithConfig(ModelInfo{ID: "m", Extra: tc.base}, ModelConfig{ID: "m", Extra: tc.extra})
+			for k, want := range tc.want {
+				if got := info.Extra[k]; got != want {
+					t.Errorf("Extra[%q] = %v, want %v", k, got, want)
+				}
+			}
+			if len(info.Extra) != len(tc.want) {
+				t.Errorf("Extra = %v, want %v", info.Extra, tc.want)
+			}
+			info.Extra["written"] = true
+			if _, ok := tc.extra["written"]; ok {
+				t.Error("merge aliases the configured Extra map")
+			}
+			if _, ok := tc.base["written"]; ok {
+				t.Error("merge aliases the catalog Extra map")
+			}
+		})
+	}
+}
