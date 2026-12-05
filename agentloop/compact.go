@@ -226,12 +226,16 @@ func (c *compactor) onStep(ctx context.Context, messages []chat.Message) ([]chat
 		return nil, c.checkSize(messages)
 	}
 
-	summary, err := c.summarise(ctx, history, target)
+	// A failed summary is fatal only when the history no longer fits: the loop
+	// stops at it, so nothing may be recorded and a resume retries it. The
+	// history does not change during the call, so this is known beforehand.
+	sizeErr := c.checkSize(messages)
+	summary, err := c.summarise(withCompactFailureRecorded(ctx, sizeErr == nil), history, target)
 	if err != nil {
 		if c.log != nil {
 			c.log.Warn("agentloop history compaction failed; preserving original history", "err", err)
 		}
-		if sizeErr := c.checkSize(messages); sizeErr != nil {
+		if sizeErr != nil {
 			return nil, fmt.Errorf("%w: compaction failed: %v", sizeErr, err)
 		}
 		return nil, nil

@@ -1273,3 +1273,47 @@ func TestRunLoopFailedCompactionIsRecorded(t *testing.T) {
 		t.Fatalf("replayed errors = %d, want 1: the recorded compaction failure must replay as a failure", replayedErrors)
 	}
 }
+
+// TestRunLoopFatalCompactionIsNotRecorded is issue #100: a compaction the run
+// stops at is not recorded, so a resume retries the summary once its transient
+// cause clears, instead of replaying the context-limit failure for ever.
+func TestRunLoopFatalCompactionIsNotRecorded(t *testing.T) {
+	ctx := context.Background()
+	script := make([]chat.Response, 0, 41)
+	for i := range 40 {
+		script = append(script, loopToolStep(fmt.Sprintf("c%d", i), "add", `{"a":1,"b":2}`))
+	}
+	script = append(script, loopStopStep("done"))
+	summary := loopCompactionSummary()
+	cfg := func(p chat.Provider, j Journal) LoopConfig {
+		cfg := loopCompactionCfg(p, j, countingTools(map[string]int{}))
+		cfg.Budget.MaxSteps = 100
+		return cfg
+	}
+
+	// Run 1: the summary always fails, so the history outgrows the window and
+	// the run parks at the context limit.
+	j := newMemJournal()
+	res1, err := RunLoop(ctx, cfg(&fakeProvider{steps: script, summary: summary, failSummary: true}, j))
+	if !errors.Is(err, ErrContextLimit) {
+		t.Fatalf("run 1 error = %v, want a context limit", err)
+	}
+	if res1.Status != StatusParked || res1.StopReason != StopContextLimit {
+		t.Fatalf("run 1 = %s/%s, want parked at the context limit", res1.Status, res1.StopReason)
+	}
+
+	// Resume with a summary that now succeeds: the compaction the run stopped
+	// at holds no entry, so it is retried and the run proceeds. One live
+	// summary call, then the model call that finishes the compacted run.
+	p2 := &fakeProvider{steps: script, summary: summary}
+	res2, err := RunLoop(ctx, cfg(p2, j))
+	if err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	if res2.Status != StatusCompleted {
+		t.Fatalf("resumed status = %s/%s, want completed: the summary must be retried", res2.Status, res2.StopReason)
+	}
+	if got := p2.callCount(); got != 2 {
+		t.Fatalf("resume provider calls = %d, want 2 (the retried summary and the final model call)", got)
+	}
+}
