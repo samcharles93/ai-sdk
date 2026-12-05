@@ -5,7 +5,6 @@ type ChatMiddleware func(next chat.Provider) chat.Provider
 func ChainChat(ms ...ChatMiddleware) ChatMiddleware // first middleware is outermost
 ```
 
-- `ChatRequestHook` / `ChatResponseHook` — interception points
 - Generation domains have per-domain wrappers (`retry_image`,
   `circuitbreaker_object`, `rerank`, etc.); image editing has
   `*_image_edit` wrappers.
