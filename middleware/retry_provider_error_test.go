@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -82,6 +83,16 @@ func TestDefaultRetryableError_NonTypedError_FallsBackToStringMatching(t *testin
 	}
 }
 
+func TestDefaultRetryableError_JoinedSentinelMatches(t *testing.T) {
+	// Providers join the transport error with a domain sentinel, so the
+	// sentinel is only reachable through errors.Is, not through message text.
+	err := fmt.Errorf("gemini: do request: %w", errors.Join(errors.New("bad gateway"), errx.ErrProviderNotAvailable))
+
+	if !DefaultRetryableError(err) {
+		t.Error("DefaultRetryableError() = false, want true for a joined provider-unavailable sentinel")
+	}
+}
+
 // ---------------------------------------------------------------------------
 // effectiveDelay: Retry-After precedence
 // ---------------------------------------------------------------------------
@@ -146,7 +157,7 @@ func TestRetryChat_OnAttempt_FiresOncePerRetryableFailure(t *testing.T) {
 		},
 	}
 
-	mw := RetryChat(cfg, zeroBackoff{}, alwaysRetryable)(p)
+	mw := RetryChat(cfg, fixedBackoff{d: time.Microsecond}, alwaysRetryable)(p)
 	_, _ = mw.Chat(context.Background(), chat.Request{Model: "m"})
 
 	// Observer fires on every retryable failure, including the final
@@ -160,6 +171,14 @@ func TestRetryChat_OnAttempt_FiresOncePerRetryableFailure(t *testing.T) {
 		}
 		if !errors.Is(r.err, errRetryable) {
 			t.Errorf("records[%d].err = %v, want errRetryable", i, r.err)
+		}
+		// Nothing is waited after the final attempt, so it reports no delay.
+		wantDelay := time.Microsecond
+		if i == maxAttempts-1 {
+			wantDelay = 0
+		}
+		if r.delay != wantDelay {
+			t.Errorf("records[%d].delay = %v, want %v", i, r.delay, wantDelay)
 		}
 	}
 }
@@ -223,9 +242,11 @@ func TestRetryChat_OnAttempt_ReceivesProviderErrorDelay(t *testing.T) {
 
 	var gotDelay time.Duration
 	cfg := RetryConfig{
-		MaxAttempts: 2,
-		OnAttempt: func(_ int, _ error, delay time.Duration) {
-			gotDelay = delay
+		MaxAttempts: 3,
+		OnAttempt: func(attempt int, _ error, delay time.Duration) {
+			if attempt == 0 {
+				gotDelay = delay
+			}
 		},
 	}
 

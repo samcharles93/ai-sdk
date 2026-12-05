@@ -30,7 +30,7 @@ func (p *retryObjectProvider) GenerateObject(ctx context.Context, req object.Req
 		if err == nil || !p.retryable(err) {
 			return resp, err
 		}
-		delay := effectiveDelay(p.backoff, attempt, err)
+		delay := nextAttemptDelay(p.backoff, attempt, maxAttempts, err)
 		if p.cfg.OnAttempt != nil {
 			p.cfg.OnAttempt(attempt, err, delay)
 		}
@@ -52,7 +52,7 @@ func (p *retryObjectProvider) StreamObject(ctx context.Context, req object.Reque
 		if err == nil || !p.retryable(err) {
 			return stream, err
 		}
-		delay := effectiveDelay(p.backoff, attempt, err)
+		delay := nextAttemptDelay(p.backoff, attempt, maxAttempts, err)
 		if p.cfg.OnAttempt != nil {
 			p.cfg.OnAttempt(attempt, err, delay)
 		}

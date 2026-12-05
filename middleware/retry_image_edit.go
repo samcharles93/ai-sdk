@@ -32,7 +32,7 @@ func (p *retryImageEditProvider) EditImage(ctx context.Context, req image.EditIm
 		if err == nil || !p.retryable(err) {
 			return resp, err
 		}
-		delay := effectiveDelay(p.backoff, attempt, err)
+		delay := nextAttemptDelay(p.backoff, attempt, maxAttempts, err)
 		if p.cfg.OnAttempt != nil {
 			p.cfg.OnAttempt(attempt, err, delay)
 		}
