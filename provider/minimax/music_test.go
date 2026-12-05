@@ -68,6 +68,9 @@ func TestGenerateMusic_BaseRespError(t *testing.T) {
 	defer srv.Close()
 	p, _ := New(Config{APIKey: "k", BaseURL: srv.URL})
 	_, err := p.GenerateMusic(context.Background(), music.GenerateMusicRequest{Prompt: "x"})
+	if !errors.Is(err, music.ErrProviderUnavailable) {
+		t.Errorf("expected ErrProviderUnavailable, got %v", err)
+	}
 	if err == nil || !strings.Contains(err.Error(), "bad prompt") {
 		t.Errorf("expected 'bad prompt' error, got %v", err)
 	}
@@ -81,6 +84,9 @@ func TestGenerateMusic_NoAudio(t *testing.T) {
 	defer srv.Close()
 	p, _ := New(Config{APIKey: "k", BaseURL: srv.URL})
 	_, err := p.GenerateMusic(context.Background(), music.GenerateMusicRequest{Prompt: "x"})
+	if !errors.Is(err, music.ErrProviderUnavailable) {
+		t.Errorf("expected ErrProviderUnavailable, got %v", err)
+	}
 	if err == nil || !strings.Contains(err.Error(), "no audio") {
 		t.Errorf("expected 'no audio' error, got %v", err)
 	}

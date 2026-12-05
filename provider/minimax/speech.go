@@ -52,8 +52,11 @@ func (p *Provider) GenerateSpeech(ctx context.Context, req speech.GenerateSpeech
 	if err := p.doJSON(ctx, http.MethodPost, "/v1/t2a_v2", body, &out, speechErrors); err != nil {
 		return speech.GenerateSpeechResponse{}, err
 	}
+	if out.BaseResp != nil && out.BaseResp.StatusCode != 0 {
+		return speech.GenerateSpeechResponse{}, fmt.Errorf("minimax: speech generation failed: %s: %w", out.BaseResp.StatusMsg, speech.ErrProviderUnavailable)
+	}
 	if out.Data == nil || out.Data.Audio == "" {
-		return speech.GenerateSpeechResponse{}, fmt.Errorf("minimax: t2a returned no audio")
+		return speech.GenerateSpeechResponse{}, fmt.Errorf("minimax: t2a returned no audio: %w", speech.ErrProviderUnavailable)
 	}
 	audio, err := hex.DecodeString(out.Data.Audio)
 	if err != nil {
@@ -65,6 +68,10 @@ func (p *Provider) GenerateSpeech(ctx context.Context, req speech.GenerateSpeech
 // wireT2AResponse mirrors MiniMax's synchronous T2A response. data.audio is
 // hex-encoded when request output_format is hex.
 type wireT2AResponse struct {
+	BaseResp *struct {
+		StatusCode int    `json:"status_code"`
+		StatusMsg  string `json:"status_msg"`
+	} `json:"base_resp"`
 	Data *struct {
 		Audio  string `json:"audio"`
 		Status int    `json:"status"`

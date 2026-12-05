@@ -71,8 +71,27 @@ func TestGenerateSpeech_NoAudio(t *testing.T) {
 	defer srv.Close()
 	p, _ := New(Config{APIKey: "k", BaseURL: srv.URL})
 	_, err := p.GenerateSpeech(context.Background(), speech.GenerateSpeechRequest{Text: "hi"})
+	if !errors.Is(err, speech.ErrProviderUnavailable) {
+		t.Errorf("expected ErrProviderUnavailable, got %v", err)
+	}
 	if err == nil || !strings.Contains(err.Error(), "no audio") {
 		t.Errorf("expected 'no audio' error, got %v", err)
+	}
+}
+
+func TestGenerateSpeech_BaseRespError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"base_resp":{"status_code":1004,"status_msg":"invalid voice id"},"data":{"status":2}}`)
+	}))
+	defer srv.Close()
+	p, _ := New(Config{APIKey: "k", BaseURL: srv.URL})
+	_, err := p.GenerateSpeech(context.Background(), speech.GenerateSpeechRequest{Text: "hi"})
+	if !errors.Is(err, speech.ErrProviderUnavailable) {
+		t.Fatalf("expected ErrProviderUnavailable, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "invalid voice id") {
+		t.Errorf("expected the platform status_msg, got %v", err)
 	}
 }
 

@@ -154,11 +154,11 @@ func (p *Provider) GenerateVideo(ctx context.Context, req video.GenerateVideoReq
 	}
 
 	pollInterval := time.Duration(opts.PollIntervalMs) * time.Millisecond
-	if pollInterval == 0 {
+	if pollInterval <= 0 {
 		pollInterval = defaultPollInterval
 	}
 	pollTimeout := time.Duration(opts.PollTimeoutMs) * time.Millisecond
-	if pollTimeout == 0 {
+	if pollTimeout <= 0 {
 		pollTimeout = defaultPollTimeout
 	}
 

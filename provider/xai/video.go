@@ -204,7 +204,7 @@ func (p *Provider) GenerateVideo(ctx context.Context, req video.GenerateVideoReq
 
 	// Poll for completion.
 	pollInterval := time.Duration(opts.PollIntervalMs) * time.Millisecond
-	if pollInterval == 0 {
+	if pollInterval <= 0 {
 		pollInterval = defaultPollInterval
 	}
 

@@ -32,9 +32,10 @@ func TestGenerateImage_Success(t *testing.T) {
 	p, _ := New(Config{APIKey: "test-key", BaseURL: srv.URL})
 
 	resp, err := p.GenerateImage(context.Background(), image.GenerateImageRequest{
-		Model:       "image-01",
-		Prompt:      "a red fox in the snow",
-		AspectRatio: "16:9",
+		Model:           "image-01",
+		Prompt:          "a red fox in the snow",
+		AspectRatio:     "16:9",
+		ProviderOptions: map[string]any{"minimax": ImageOptions{AspectRatio: "1:1"}},
 	})
 	if err != nil {
 		t.Fatalf("GenerateImage: %v", err)
@@ -48,8 +49,9 @@ func TestGenerateImage_Success(t *testing.T) {
 	if resp.Images[0].MediaType != "image/png" {
 		t.Errorf("media type = %q, want image/png", resp.Images[0].MediaType)
 	}
-	if gotBody["model"] != "image-01" || gotBody["aspect_ratio"] != "16:9" {
-		t.Errorf("body = %v, want model image-01 and aspect_ratio 16:9", gotBody)
+	// ImageOptions.AspectRatio wins over the request's AspectRatio.
+	if gotBody["model"] != "image-01" || gotBody["aspect_ratio"] != "1:1" {
+		t.Errorf("body = %v, want model image-01 and aspect_ratio 1:1", gotBody)
 	}
 }
 
@@ -69,6 +71,9 @@ func TestGenerateImage_BaseRespError(t *testing.T) {
 	defer srv.Close()
 	p, _ := New(Config{APIKey: "k", BaseURL: srv.URL})
 	_, err := p.GenerateImage(context.Background(), image.GenerateImageRequest{Prompt: "x"})
+	if !errors.Is(err, image.ErrProviderUnavailable) {
+		t.Errorf("expected ErrProviderUnavailable, got %v", err)
+	}
 	if err == nil || !strings.Contains(err.Error(), "bad prompt") {
 		t.Errorf("expected 'bad prompt' error, got %v", err)
 	}
