@@ -565,16 +565,18 @@ func (r *Runtime) providerSetFor(ctx context.Context, providerID string, model M
 	url := model.providerURL("")
 	key := fmt.Sprintf("%s\x00%s\x00%s", catalog.NormaliseProviderID(providerID), model.ID, url)
 
-	r.mu.RLock()
-	set, ok := r.instances[key]
-	r.mu.RUnlock()
-	if ok {
-		return set, nil
-	}
-
 	cfg, err := r.buildProviderConfig(providerID)
 	if err != nil {
 		return ProviderSet{}, err
+	}
+
+	// A bearer token can expire while its set is cached, so a cached set is
+	// reused only while the credential behind it is still valid.
+	r.mu.RLock()
+	set, ok := r.instances[key]
+	r.mu.RUnlock()
+	if ok && !credentialExpired(cfg) {
+		return set, nil
 	}
 
 	class, err := r.classForProvider(cfg)
@@ -588,12 +590,21 @@ func (r *Runtime) providerSetFor(ctx context.Context, providerID string, model M
 	}
 
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if existing, ok := r.instances[key]; ok {
-		return existing, nil
-	}
 	r.instances[key] = set
+	r.mu.Unlock()
 	return set, nil
+}
+
+// credentialExpired reports whether a cached provider set was built from an
+// OAuth token that has since expired. Only the built-in PKCE resolver keeps
+// its credential on disk with an expiry; every other auth type resolves once.
+func credentialExpired(cfg ProviderConfig) bool {
+	if cfg.Auth.Type != AuthTypeOAuthPKCE {
+		return false
+	}
+	resolver, _ := GetAuthResolver(AuthTypeOAuthPKCE)
+	pkce, ok := resolver.(*OAuthPKCEResolver)
+	return ok && !pkce.tokenValid(cfg)
 }
 
 // buildProviderConfig constructs a ProviderConfig for a provider ID using
