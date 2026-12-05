@@ -73,7 +73,7 @@ func Stream(ctx context.Context, cfg Config, req speech.GenerateSpeechRequest, m
 		if cfg.ClassifyError != nil {
 			return nil, "", cfg.ClassifyError(resp, snippet)
 		}
-		return nil, "", defaultError(cfg.Provider, resp.StatusCode, snippet)
+		return nil, "", defaultError(cfg.Provider, resp, snippet)
 	}
 
 	if mode == StreamFormatSSE {
