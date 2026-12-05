@@ -405,7 +405,7 @@ func (s *journalState) callModel(ctx context.Context, req chat.Request, kind Ent
 		return resp, ctx.Err()
 	}
 	s.accumulateUsage(resp.Usage)
-	if err != nil && kind != EntryCompact {
+	if err != nil && (kind != EntryCompact || !compactFailureRecorded(ctx)) {
 		// A failed model call has no side effect, so it records nothing: the
 		// position re-runs on resume instead of replaying the failure for
 		// ever. Only a final failure reaches here; transient ones are the
@@ -423,11 +423,10 @@ func (s *journalState) callModel(ctx context.Context, req chat.Request, kind Ent
 		Usage:        resp.Usage,
 	}
 	if err != nil {
-		// A failed compaction is the exception: the loop may keep the
-		// original history and carry on past it, and the position is already
-		// spent, so it has to hold an entry. Without one, a resume retries
-		// the compaction and the next model request no longer matches what
-		// was recorded.
+		// Only a compaction the loop carries on past reaches here: the history
+		// is kept, the position is already spent, so it has to hold an entry.
+		// Without one, a resume retries the compaction and the next model
+		// request no longer matches what was recorded.
 		entry.Error = err.Error()
 	} else {
 		entry.Message = &msg
@@ -732,6 +731,22 @@ func entryKindFromContext(ctx context.Context) EntryKind {
 		return k
 	}
 	return EntryModel
+}
+
+type compactFailureRecordedKey struct{}
+
+// withCompactFailureRecorded tells callModel whether a failed compaction at
+// this position is one the loop carries on past. Such a failure holds an
+// entry; a fatal one records nothing, so a resume retries the summary.
+func withCompactFailureRecorded(ctx context.Context, record bool) context.Context {
+	return context.WithValue(ctx, compactFailureRecordedKey{}, record)
+}
+
+// compactFailureRecorded reports whether a failed compaction records an entry.
+// An unmarked context records: only compaction decides otherwise.
+func compactFailureRecorded(ctx context.Context) bool {
+	record, ok := ctx.Value(compactFailureRecordedKey{}).(bool)
+	return !ok || record
 }
 
 // toolsToChatSorted converts the toolset to wire tools in name order, so the
