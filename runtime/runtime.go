@@ -10,6 +10,7 @@ import (
 	"github.com/samcharles93/ai-sdk/catalog"
 	"github.com/samcharles93/ai-sdk/chat"
 	"github.com/samcharles93/ai-sdk/core"
+	"github.com/samcharles93/ai-sdk/embed"
 	"github.com/samcharles93/ai-sdk/image"
 	"github.com/samcharles93/ai-sdk/music"
 	"github.com/samcharles93/ai-sdk/object"
@@ -208,6 +209,39 @@ func (r *Runtime) ChatStream(ctx context.Context, ref string, opts core.Generate
 	opts.Model = model.ID
 	opts.ModelInfo = chatModelInfo(model)
 	return core.StreamText(ctx, provider, opts)
+}
+
+// EmbedProvider resolves a model reference to an embed.Provider. It
+// returns the provider instance and the resolved model ID that should be
+// passed to requests.
+func (r *Runtime) EmbedProvider(ctx context.Context, ref string) (embed.Provider, string, error) {
+	mref, err := r.ParseModelRef(ref)
+	if err != nil {
+		return nil, "", err
+	}
+	model, err := r.resolveModel(mref)
+	if err != nil {
+		return nil, "", err
+	}
+	set, err := r.providerSetFor(ctx, mref.ProviderID, model)
+	if err != nil {
+		return nil, "", err
+	}
+	if set.Embed == nil {
+		return nil, "", fmt.Errorf("%w: provider %q does not support embeddings", ErrCapabilityNotSupported, mref.ProviderID)
+	}
+	return set.Embed, model.ID, nil
+}
+
+// Embed produces embeddings for the given model reference. The model field
+// inside req is overwritten with the resolved model ID.
+func (r *Runtime) Embed(ctx context.Context, ref string, req embed.Request) (embed.Response, error) {
+	provider, modelID, err := r.EmbedProvider(ctx, ref)
+	if err != nil {
+		return embed.Response{}, err
+	}
+	req.Model = modelID
+	return embed.NewClient(provider).Embed(ctx, req)
 }
 
 // SpeechProvider resolves a model reference to a speech.Provider. It
