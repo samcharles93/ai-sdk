@@ -95,6 +95,39 @@ func TestParts_NilMarshal(t *testing.T) {
 	}
 }
 
+// Parts marshal through a custom codec, so it has to keep multi-key provider
+// metadata stable itself: request digests and provider prompt caches depend on
+// identical bytes for identical parts.
+func TestParts_MarshalCanonical(t *testing.T) {
+	metadata := map[string]any{"a": 1, "b": 2, "c": 3, "d": "four", "e": true, "f": []string{"x", "y"}}
+	cases := []struct {
+		name string
+		part Part
+	}{
+		{"reasoning", ReasoningPart{Text: "thinking", ProviderMetadata: metadata}},
+		{"image", ImagePart{URL: "https://example.com/x.png", ProviderMetadata: metadata}},
+		{"file", FilePart{URL: "https://example.com/x.pdf", MediaType: "application/pdf", ProviderMetadata: metadata}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ps := Parts{tc.part}
+			first, err := json.Marshal(ps)
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			for i := range 100 {
+				got, err := json.Marshal(ps)
+				if err != nil {
+					t.Fatalf("marshal %d: %v", i, err)
+				}
+				if string(got) != string(first) {
+					t.Fatalf("marshal %d = %s, want %s", i, got, first)
+				}
+			}
+		})
+	}
+}
+
 func TestParts_UnknownType(t *testing.T) {
 	var ps Parts
 	err := json.Unmarshal([]byte(`[{"type":"video","url":"x"}]`), &ps)

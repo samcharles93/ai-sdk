@@ -165,7 +165,8 @@ type Journal interface {
 // does: model, messages, tools, tool choice and sampling options. ModelInfo
 // carries resolved capabilities filled in by the runtime, not a request
 // parameter, so a catalog update between two attempts must not make a resumed
-// run diverge. encoding/json sorts map keys, so the encoding is canonical.
+// run diverge. Deterministic encoding sorts map keys, so the bytes are
+// canonical.
 func digestRequest(req chat.Request) (string, error) {
 	b, err := encodeRequest(req)
 	if err != nil {
@@ -181,7 +182,7 @@ func encodeRequest(req chat.Request) (jsontext.Value, error) {
 	type wireRequest chat.Request
 	r := wireRequest(req)
 	r.ModelInfo = chat.ModelInfo{}
-	b, err := json.Marshal(r)
+	b, err := json.Marshal(r, json.Deterministic(true))
 	if err != nil {
 		return nil, fmt.Errorf("agentloop: encode request: %w", err)
 	}
