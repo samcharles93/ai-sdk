@@ -19,6 +19,15 @@ tasks:
       - golangci-lint run ./...
       - task: deadcode
       - go test ./...
+      - task: check:examples
+
+  check:examples:
+    desc: Build and vet the examples module, which task check otherwise never sees
+    dir: ai-sdk-examples
+    cmds:
+      - gofmt -l . | { ! grep .; } || { gofmt -l .; exit 1; }
+      - go build ./...
+      - go vet ./...
 
   fmt:
     desc: Format all Go source files

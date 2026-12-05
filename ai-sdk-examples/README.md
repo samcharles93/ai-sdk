@@ -30,13 +30,13 @@ Example programs demonstrating the Go AI SDK.
 - **`core.GenerateVideo`** — Provider-agnostic video generation (video-generation, minimax-video)
 - **`core.GenerateMusic`** — Provider-agnostic music generation (minimax-music)
 - **`core.GenerateImage`** — Provider-agnostic image generation (image-generation)
-- **`core.GenerateObject`** — Structured JSON output via schema (object-generation)
+- **`core.GenerateTypedObject`** — Structured JSON output decoded into a Go struct whose json tags supply the schema (object-generation)
 - **embedding** — Vector embeddings with cosine similarity, dot product, and vector norm (embedding, multi-provider)
 - **reranking** — Document reranking by relevance score (rerank, multi-provider)
 - **agent** — Tool-loop agent with event-driven streaming (anthropic-agent)
 - **runtime** — Provider resolution, capability gating, and switching (multi-provider)
 - **middleware** — Retry with exponential backoff, circuit breaker, and telemetry tracing (production-setup)
-- **informational examples** — API pattern documentation when providers or keys are unavailable (image-generation, object-generation, video-generation, minimax-video)
+- **informational examples** — API pattern documentation when providers or keys are unavailable (image-generation, video-generation, minimax-video)
 - **runtime config / custom class** — Wiring a provider whose catalog entry doesn't fit it (minimax) through the runtime config (minimax-video, runtime-custom-class, runtime-custom-provider)
 
 ## Provider Support
