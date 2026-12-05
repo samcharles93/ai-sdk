@@ -91,8 +91,10 @@ func cohereRole(r chat.Role) string {
 }
 
 type cohereChatMessage struct {
-	Role    string `json:"role"`
-	Message string `json:"message,omitempty"`
+	Role        string             `json:"role"`
+	Message     string             `json:"message,omitempty"`
+	ToolCalls   []cohereToolCall   `json:"tool_calls,omitempty"`
+	ToolResults []cohereToolResult `json:"tool_results,omitempty"`
 }
 
 type cohereToolDef struct {
@@ -104,6 +106,7 @@ type cohereToolDef struct {
 type cohereChatRequest struct {
 	Message     string              `json:"message"`
 	ChatHistory []cohereChatMessage `json:"chat_history,omitempty"`
+	ToolResults []cohereToolResult  `json:"tool_results,omitempty"`
 	Model       string              `json:"model"`
 	Stream      bool                `json:"stream"`
 	Tools       []cohereToolDef     `json:"tools,omitempty"`
@@ -116,6 +119,13 @@ type cohereChatRequest struct {
 type cohereToolCall struct {
 	Name       string         `json:"name"`
 	Parameters jsontext.Value `json:"parameters"`
+}
+
+// cohereToolResult pairs a call with the outputs it produced. Cohere requires
+// every output to be a JSON object.
+type cohereToolResult struct {
+	Call    cohereToolCall `json:"call"`
+	Outputs []any          `json:"outputs"`
 }
 
 type cohereChatResponse struct {
@@ -179,42 +189,49 @@ func (p *Provider) buildChatBody(req chat.Request) (cohereChatRequest, []chat.Wa
 		return cohereChatRequest{}, nil, fmt.Errorf("cohere: at least one message is required: %w", chat.ErrInvalidRequest)
 	}
 
-	var warnings []chat.Warning
-	// Find the last USER message — it becomes the "message" field.
-	// All other messages go into chat_history.
-	lastUserIdx := -1
-	for i, m := range req.Messages {
-		if m.Role == chat.RoleUser {
-			lastUserIdx = i
-		}
+	// Trailing tool messages answer the model's most recent calls: Cohere takes
+	// them in tool_results and expects an empty message for that turn.
+	turnEnd := len(req.Messages)
+	for turnEnd > 0 && req.Messages[turnEnd-1].Role == chat.RoleTool {
+		turnEnd--
 	}
-	if lastUserIdx < 0 {
-		return cohereChatRequest{}, nil, fmt.Errorf("cohere: at least one user message is required: %w", chat.ErrInvalidRequest)
-	}
+	messages := req.Messages[:turnEnd]
 
-	currentMsg := req.Messages[lastUserIdx].Text()
 	body := cohereChatRequest{
-		Message:     currentMsg,
 		Model:       req.Model,
 		Temperature: req.Temperature,
 		MaxTokens:   req.MaxTokens,
 		P:           req.TopP,
 	}
 
-	// Build chat_history from all messages except the last user message.
-	for i, m := range req.Messages {
-		if i == lastUserIdx {
+	// The last user message becomes the "message" field; every other message
+	// goes into chat_history.
+	currentIdx := -1
+	if turnEnd == len(req.Messages) {
+		for i, m := range messages {
+			if m.Role == chat.RoleUser {
+				currentIdx = i
+			}
+		}
+		if currentIdx < 0 {
+			return cohereChatRequest{}, nil, fmt.Errorf("cohere: at least one user message is required: %w", chat.ErrInvalidRequest)
+		}
+		body.Message = messages[currentIdx].Text()
+	}
+
+	calls := make(map[string]cohereToolCall)
+	for i, m := range messages {
+		if i == currentIdx {
 			continue
 		}
-		cm := cohereChatMessage{Role: cohereRole(m.Role)}
-		// For non-TOOL messages, extract text content.
-		if m.Role != chat.RoleTool {
-			cm.Message = m.Text()
-		} else {
-			// TOOL messages carry their output as text.
-			cm.Message = m.Text()
+		cm, err := historyMessage(m, calls)
+		if err != nil {
+			return cohereChatRequest{}, nil, err
 		}
 		body.ChatHistory = append(body.ChatHistory, cm)
+	}
+	for _, m := range req.Messages[turnEnd:] {
+		body.ToolResults = append(body.ToolResults, toolResult(m, calls))
 	}
 
 	// Build tools.
@@ -229,7 +246,63 @@ func (p *Provider) buildChatBody(req chat.Request) (cohereChatRequest, []chat.Wa
 		}
 	}
 
-	return body, warnings, nil
+	return body, nil, nil
+}
+
+// historyMessage encodes one completed message. Assistant tool calls are
+// remembered so the tool messages answering them carry Cohere's call object.
+func historyMessage(m chat.Message, calls map[string]cohereToolCall) (cohereChatMessage, error) {
+	switch m.Role {
+	case chat.RoleAssistant:
+		cm := cohereChatMessage{Role: cohereRole(m.Role), Message: m.Text()}
+		for _, tc := range m.ToolCalls {
+			params, err := toolCallParameters(tc)
+			if err != nil {
+				return cohereChatMessage{}, err
+			}
+			call := cohereToolCall{Name: tc.Name, Parameters: params}
+			cm.ToolCalls = append(cm.ToolCalls, call)
+			calls[tc.ID] = call
+		}
+		return cm, nil
+	case chat.RoleTool:
+		return cohereChatMessage{
+			Role:        cohereRole(m.Role),
+			ToolResults: []cohereToolResult{toolResult(m, calls)},
+		}, nil
+	default:
+		return cohereChatMessage{Role: cohereRole(m.Role), Message: m.Text()}, nil
+	}
+}
+
+func toolCallParameters(tc chat.ToolCall) (jsontext.Value, error) {
+	if strings.TrimSpace(tc.Arguments) == "" {
+		return jsontext.Value(`{}`), nil
+	}
+	var params jsontext.Value
+	if err := json.Unmarshal([]byte(tc.Arguments), &params); err != nil {
+		return nil, fmt.Errorf("cohere: tool call %q has invalid JSON arguments: %w", tc.Name, chat.ErrInvalidRequest)
+	}
+	return params, nil
+}
+
+// toolResult pairs a tool message with the call it answers. A tool message that
+// carries no call ID falls back to the name it reports itself.
+func toolResult(m chat.Message, calls map[string]cohereToolCall) cohereToolResult {
+	call, ok := calls[m.ToolCallID]
+	if !ok {
+		call = cohereToolCall{Name: m.Name, Parameters: jsontext.Value(`{}`)}
+	}
+	return cohereToolResult{Call: call, Outputs: toolOutputs(m.Text())}
+}
+
+// toolOutputs passes a JSON object output through and wraps anything else.
+func toolOutputs(text string) []any {
+	trimmed := strings.TrimSpace(text)
+	if value := jsontext.Value(trimmed); len(trimmed) > 0 && trimmed[0] == '{' && value.IsValid() {
+		return []any{value}
+	}
+	return []any{map[string]string{"result": text}}
 }
 
 // ---------------------------------------------------------------------------
@@ -440,7 +513,7 @@ func (s *stream) Next(ctx context.Context) (chat.Chunk, error) {
 				s.finished = true
 				if !s.doneEmitted {
 					s.doneEmitted = true
-					return chat.Chunk{Done: true, Usage: s.pendingUsage}, nil
+					return s.attachWarnings(chat.Chunk{Done: true, Usage: s.pendingUsage}), nil
 				}
 				return chat.Chunk{}, io.EOF
 			}
@@ -450,35 +523,42 @@ func (s *stream) Next(ctx context.Context) (chat.Chunk, error) {
 		if len(trimmed) == 0 {
 			continue
 		}
-		// Cohere streams may use event: lines and data: lines (SSE).
-		if bytes.HasPrefix(trimmed, []byte("event:")) {
+		// Events arrive as SSE data: lines or, from some SDKs, as raw JSON lines.
+		// event: lines carry no payload of their own.
+		payload := trimmed
+		if bytes.HasPrefix(payload, []byte("data:")) {
+			payload = bytes.TrimSpace(payload[len("data:"):])
+		}
+		if len(payload) == 0 || payload[0] != '{' {
 			continue
 		}
-		if bytes.HasPrefix(trimmed, []byte(":")) {
+		chunk, ok, err := s.processStreamLine(payload)
+		if err != nil {
+			return chat.Chunk{}, err
+		}
+		if !ok {
 			continue
 		}
-		if !bytes.HasPrefix(trimmed, []byte("data:")) {
-			// Some Cohere SDKs send raw JSON lines.
-			if trimmed[0] == '{' {
-				return s.processStreamLine(trimmed)
-			}
-			continue
-		}
-		data := bytes.TrimSpace(trimmed[len("data:"):])
-		if len(data) == 0 {
-			continue
-		}
-		if data[0] != '{' {
-			continue
-		}
-		return s.processStreamLine(data)
+		return s.attachWarnings(chunk), nil
 	}
 }
 
-func (s *stream) processStreamLine(data []byte) (chat.Chunk, error) {
+// attachWarnings delivers the request's warnings on the first chunk emitted and
+// clears them, so the caller sees each one once.
+func (s *stream) attachWarnings(c chat.Chunk) chat.Chunk {
+	if len(s.pendingWarnings) > 0 {
+		c.Warnings = s.pendingWarnings
+		s.pendingWarnings = nil
+	}
+	return c
+}
+
+// processStreamLine reports whether the event carries a chunk to emit; events
+// such as stream-start carry none.
+func (s *stream) processStreamLine(data []byte) (chat.Chunk, bool, error) {
 	var ev cohereStreamEvent
 	if err := json.Unmarshal(data, &ev); err != nil {
-		return chat.Chunk{}, fmt.Errorf("cohere: decode stream event: %w", err)
+		return chat.Chunk{}, false, fmt.Errorf("cohere: decode stream event: %w", err)
 	}
 
 	switch ev.EventType {
@@ -486,7 +566,7 @@ func (s *stream) processStreamLine(data []byte) (chat.Chunk, error) {
 		return chat.Chunk{
 			Delta: ev.Text,
 			Role:  chat.RoleAssistant,
-		}, nil
+		}, true, nil
 	case "tool-calls-generation":
 		// Tool call delta — Cohere sends full tool call objects in streaming.
 		deltas := make([]chat.ToolCallDelta, len(ev.ToolCalls))
@@ -501,7 +581,7 @@ func (s *stream) processStreamLine(data []byte) (chat.Chunk, error) {
 		return chat.Chunk{
 			Role:           chat.RoleAssistant,
 			ToolCallDeltas: deltas,
-		}, nil
+		}, true, nil
 	case "stream-end":
 		s.finished = true
 		fr := finishReason(ev.FinishReason)
@@ -528,9 +608,9 @@ func (s *stream) processStreamLine(data []byte) (chat.Chunk, error) {
 				out.Usage = u
 			}
 		}
-		return out, nil
+		return out, true, nil
 	default:
-		return chat.Chunk{}, nil
+		return chat.Chunk{}, false, nil
 	}
 }
 

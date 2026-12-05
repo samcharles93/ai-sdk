@@ -358,6 +358,129 @@ func TestChatStream_Basic(t *testing.T) {
 	}
 }
 
+// TestChat_ToolTurnEncoding tests that a tool turn is sent as Cohere's
+// tool_results contract instead of re-sending the original user message.
+func TestChat_ToolTurnEncoding(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.UnmarshalRead(r.Body, &body)
+		if body["message"] != "" {
+			t.Errorf("message = %v, want empty on a tool turn", body["message"])
+		}
+		results, ok := body["tool_results"].([]any)
+		if !ok || len(results) != 1 {
+			t.Fatalf("tool_results = %v", body["tool_results"])
+		}
+		result := results[0].(map[string]any)
+		call := result["call"].(map[string]any)
+		if call["name"] != "get_weather" {
+			t.Errorf("tool_results[0].call.name = %v", call["name"])
+		}
+		params, ok := call["parameters"].(map[string]any)
+		if !ok || params["city"] != "Paris" {
+			t.Errorf("tool_results[0].call.parameters = %v", call["parameters"])
+		}
+		outputs, ok := result["outputs"].([]any)
+		if !ok || len(outputs) != 1 {
+			t.Fatalf("outputs = %v", result["outputs"])
+		}
+		if temp := outputs[0].(map[string]any)["temp_c"]; temp != float64(20) {
+			t.Errorf("outputs[0] = %v, want the tool's JSON object", outputs[0])
+		}
+		history, ok := body["chat_history"].([]any)
+		if !ok || len(history) != 2 {
+			t.Fatalf("chat_history = %v", body["chat_history"])
+		}
+		user := history[0].(map[string]any)
+		if user["role"] != "USER" || user["message"] != "What's the weather in Paris?" {
+			t.Errorf("history[0] = %v", user)
+		}
+		assistant := history[1].(map[string]any)
+		if assistant["role"] != "CHATBOT" {
+			t.Errorf("history[1] = %v", assistant)
+		}
+		calls, ok := assistant["tool_calls"].([]any)
+		if !ok || len(calls) != 1 {
+			t.Fatalf("history[1].tool_calls = %v", assistant["tool_calls"])
+		}
+		if name := calls[0].(map[string]any)["name"]; name != "get_weather" {
+			t.Errorf("history[1].tool_calls[0].name = %v", name)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"text":"It is 20C in Paris.","finish_reason":"COMPLETE"}`)
+	}))
+	defer srv.Close()
+
+	p, _ := New(Config{APIKey: "k", BaseURL: srv.URL})
+	_, err := p.Chat(context.Background(), chat.Request{
+		Model: "command-r",
+		Messages: []chat.Message{
+			{Role: chat.RoleUser, Content: "What's the weather in Paris?"},
+			{Role: chat.RoleAssistant, ToolCalls: []chat.ToolCall{
+				{ID: "call_0", Name: "get_weather", Arguments: `{"city":"Paris"}`},
+			}},
+			{Role: chat.RoleTool, ToolCallID: "call_0", Content: `{"temp_c":20}`},
+		},
+		Tools: []chat.Tool{{Name: "get_weather", Description: "Get weather"}},
+	})
+	if err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+}
+
+// TestChatStream_SkipsEmptyEvents tests that events carrying no payload, such as
+// stream-start, yield no chunk, and that request warnings ride the first chunk.
+func TestChatStream_SkipsEmptyEvents(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		events := []string{
+			`event: stream-start` + "\n" + `data: {"is_finished":false,"event_type":"stream-start"}` + "\n\n",
+			`event: debug` + "\n" + `data: {"is_finished":false,"event_type":"debug"}` + "\n\n",
+			`event: text-generation` + "\n" + `data: {"is_finished":false,"event_type":"text-generation","text":"Hi"}` + "\n\n",
+			`event: stream-end` + "\n" + `data: {"is_finished":true,"event_type":"stream-end","finish_reason":"COMPLETE"}` + "\n\n",
+		}
+		for _, ev := range events {
+			_, _ = io.WriteString(w, ev)
+		}
+	}))
+	defer srv.Close()
+
+	p, _ := New(Config{APIKey: "k", BaseURL: srv.URL})
+	st, err := p.ChatStream(context.Background(), chat.Request{
+		Model:    "command-r",
+		Messages: []chat.Message{{Role: chat.RoleUser, Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("ChatStream: %v", err)
+	}
+	defer st.Close()
+	st.(*stream).pendingWarnings = []chat.Warning{{Message: "temperature ignored", Type: "unsupported-option"}}
+
+	var chunks []chat.Chunk
+	for {
+		c, err := st.Next(context.Background())
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("Next: %v", err)
+		}
+		chunks = append(chunks, c)
+	}
+	if len(chunks) != 2 {
+		t.Fatalf("got %d chunks %+v, want 2 (stream-start and debug must emit none)", len(chunks), chunks)
+	}
+	if chunks[0].Delta != "Hi" {
+		t.Errorf("first chunk delta = %q, want %q", chunks[0].Delta, "Hi")
+	}
+	if len(chunks[0].Warnings) != 1 || chunks[0].Warnings[0].Message != "temperature ignored" {
+		t.Errorf("first chunk warnings = %+v, want the request's warnings", chunks[0].Warnings)
+	}
+	if len(chunks[1].Warnings) != 0 {
+		t.Errorf("done chunk warnings = %+v, want none", chunks[1].Warnings)
+	}
+}
+
 // TestEmbed tests the embed endpoint.
 func TestEmbed(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
