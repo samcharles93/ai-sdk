@@ -40,7 +40,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -84,7 +83,7 @@ func New(cfg Config) (*Provider, error) {
 	}
 	base = strings.TrimRight(base, "/")
 	if cfg.APIKey == "" && base == DefaultBaseURL {
-		return nil, fmt.Errorf("%w: APIKey is required when using the default base URL", errProviderConfig)
+		return nil, fmt.Errorf("togetherai: APIKey is required when using the default base URL: %w", image.ErrInvalidRequest)
 	}
 	hc := cfg.HTTPClient
 	if hc == nil {
@@ -122,9 +121,12 @@ type Options struct {
 	// RankFields specifies which fields to use for ranking when
 	// documents are JSON objects. Rerank only.
 	RankFields []string `json:"rank_fields,omitempty"`
-	// Extra carries any additional Together-specific fields that are
-	// not first-class on Options. Keys are passed through verbatim.
-	Extra map[string]any `json:"-"`
+	// Extra carries any additional Together-specific fields that are not
+	// first-class on Options. Keys pass through verbatim; the embed option
+	// makes encoding/json capture unrecognised members here, so options
+	// decoded from a map keep them. A key already covered by a field above
+	// belongs in that field.
+	Extra map[string]any `json:",embed"`
 }
 
 // togetherImageBody is the wire representation of an image generation
@@ -333,11 +335,3 @@ func isContentFilterMessage(msg string) bool {
 
 // Compile-time assertion that *Provider satisfies image.Provider.
 var _ image.Provider = (*Provider)(nil)
-
-// errProviderConfig is reserved for future configuration validation
-// errors raised by [New]. Keeping the symbol stable lets callers
-// errors.Is against it without an additional import path churn when
-// validation lands.
-var errProviderConfig = errors.New("togetherai: invalid provider config")
-
-var _ = errProviderConfig // referenced for future validation
