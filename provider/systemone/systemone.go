@@ -6,13 +6,16 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 
+	"github.com/samcharles93/ai-sdk/chat"
 	"github.com/samcharles93/ai-sdk/decide"
+	"github.com/samcharles93/ai-sdk/internal/httperr"
 )
 
 type (
@@ -46,6 +49,24 @@ func (p *Provider) Name() string { return "systemone" }
 
 var _ decide.Provider = (*Provider)(nil)
 
+var decideErrors = httperr.Config{
+	Provider: "systemone",
+	Sentinels: httperr.Sentinels{
+		AuthFailed:          decide.ErrAuthFailed,
+		RateLimited:         decide.ErrRateLimited,
+		InvalidRequest:      decide.ErrInvalidRequest,
+		ProviderUnavailable: decide.ErrProviderUnavailable,
+	},
+	// 501 means the server does not implement the capability at all, which a
+	// retry cannot change.
+	Reclassify: func(status int, _ string) error {
+		if status == http.StatusNotImplemented {
+			return decide.ErrUnsupported
+		}
+		return nil
+	},
+}
+
 func (p *Provider) request(ctx context.Context, method, path string, body []byte, out any) error {
 	r, err := http.NewRequestWithContext(ctx, method, p.baseURL+path, bytes.NewReader(body))
 	if err != nil {
@@ -63,18 +84,8 @@ func (p *Provider) request(ctx context.Context, method, path string, body []byte
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		base := decide.ErrProviderUnavailable
-		switch resp.StatusCode {
-		case 400, 422:
-			base = decide.ErrInvalidRequest
-		case 401, 403:
-			base = decide.ErrAuthFailed
-		case 429:
-			base = decide.ErrRateLimited
-		case 501:
-			base = decide.ErrUnsupported
-		}
-		return fmt.Errorf("systemone: HTTP %d: %w", resp.StatusCode, base)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return httperr.Classify(decideErrors, resp, chat.SanitizeErrorBody(body))
 	}
 	if err := json.UnmarshalRead(resp.Body, out); err != nil {
 		return fmt.Errorf("systemone: decode: %w", err)

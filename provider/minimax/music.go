@@ -61,7 +61,7 @@ func (p *Provider) GenerateMusic(ctx context.Context, req music.GenerateMusicReq
 	}
 
 	var out wireMusicResponse
-	if err := p.doJSON(ctx, http.MethodPost, "/v1/music_generation", body, &out, musicSentinels); err != nil {
+	if err := p.doJSON(ctx, http.MethodPost, "/v1/music_generation", body, &out, musicErrors); err != nil {
 		return music.GenerateMusicResponse{}, err
 	}
 	if out.BaseResp != nil && out.BaseResp.StatusCode != 0 {

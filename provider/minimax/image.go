@@ -64,7 +64,7 @@ func (p *Provider) GenerateImage(ctx context.Context, req image.GenerateImageReq
 	}
 
 	var out wireImageResponse
-	if err := p.doJSON(ctx, http.MethodPost, "/v1/image_generation", body, &out, imageSentinels); err != nil {
+	if err := p.doJSON(ctx, http.MethodPost, "/v1/image_generation", body, &out, imageErrors); err != nil {
 		return image.GenerateImageResponse{}, err
 	}
 	if out.BaseResp != nil && out.BaseResp.StatusCode != 0 && out.BaseResp.StatusCode != http.StatusOK {

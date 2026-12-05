@@ -13,7 +13,7 @@ import (
 	"strings"
 
 	"github.com/samcharles93/ai-sdk/chat"
-	errx "github.com/samcharles93/ai-sdk/error"
+	"github.com/samcharles93/ai-sdk/internal/httperr"
 	"github.com/samcharles93/ai-sdk/object"
 )
 
@@ -138,24 +138,19 @@ func (p *Provider) newHTTPRequest(ctx context.Context, body map[string]any, stre
 	return request, nil
 }
 
+var objectErrors = httperr.Config{
+	Provider: "openaiobject",
+	Sentinels: httperr.Sentinels{
+		AuthFailed:          object.ErrAuthFailed,
+		RateLimited:         object.ErrRateLimited,
+		InvalidRequest:      object.ErrInvalidRequest,
+		ProviderUnavailable: object.ErrProviderUnavailable,
+	},
+}
+
 func classifyHTTPError(resp *http.Response) error {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	snippet := chat.SanitizeErrorBody(body)
-	var base error
-	retryable := false
-	switch resp.StatusCode {
-	case http.StatusUnauthorized, http.StatusForbidden:
-		base = object.ErrAuthFailed
-	case http.StatusTooManyRequests:
-		base = object.ErrRateLimited
-		retryable = true
-	case http.StatusBadRequest:
-		base = object.ErrInvalidRequest
-	default:
-		base = object.ErrProviderUnavailable
-		retryable = true
-	}
-	return errx.NewProviderError("openaiobject", resp, base, snippet, retryable)
+	return httperr.Classify(objectErrors, resp, chat.SanitizeErrorBody(body))
 }
 
 type wireResponse struct {

@@ -14,8 +14,8 @@ import (
 	"strings"
 
 	"github.com/samcharles93/ai-sdk/chat"
-	errx "github.com/samcharles93/ai-sdk/error"
 	"github.com/samcharles93/ai-sdk/image"
+	"github.com/samcharles93/ai-sdk/internal/httperr"
 )
 
 const (
@@ -280,29 +280,27 @@ func (p *Provider) EditImage(ctx context.Context, req image.EditImageRequest) (i
 	return out, nil
 }
 
+var imageErrors = httperr.Config{
+	Provider: "xai",
+	Sentinels: httperr.Sentinels{
+		AuthFailed:          image.ErrAuthFailed,
+		RateLimited:         image.ErrRateLimited,
+		InvalidRequest:      image.ErrInvalidRequest,
+		ProviderUnavailable: image.ErrProviderUnavailable,
+	},
+	// A 400 whose body names a content policy is a filtered prompt, not a
+	// malformed request.
+	Reclassify: func(status int, snippet string) error {
+		if status == http.StatusBadRequest && isContentFiltered(snippet) {
+			return image.ErrContentFiltered
+		}
+		return nil
+	},
+}
+
 func classifyImageHTTPError(resp *http.Response) error {
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	snippet := chat.SanitizeErrorBody(b)
-	code := resp.StatusCode
-	bodyLower := strings.ToLower(snippet)
-	var base error
-	retryable := false
-	switch {
-	case code == 401 || code == 403:
-		base = image.ErrAuthFailed
-	case code == 429:
-		base = image.ErrRateLimited
-		retryable = true
-	case code >= 500:
-		base = image.ErrProviderUnavailable
-		retryable = true
-	case code == 400 && isContentFiltered(bodyLower):
-		base = image.ErrContentFiltered
-	default:
-		base = image.ErrProviderUnavailable
-		retryable = true
-	}
-	return errx.NewProviderError("xai", resp, base, snippet, retryable)
+	return httperr.Classify(imageErrors, resp, chat.SanitizeErrorBody(b))
 }
 
 // isContentFiltered reports whether a sanitised, lower-cased error body

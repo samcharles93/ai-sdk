@@ -47,8 +47,8 @@ import (
 	"strconv"
 	"strings"
 
-	errx "github.com/samcharles93/ai-sdk/error"
 	"github.com/samcharles93/ai-sdk/image"
+	"github.com/samcharles93/ai-sdk/internal/httperr"
 )
 
 // DefaultBaseURL is the standard Together AI API root.
@@ -292,6 +292,24 @@ func parseSize(size string) (int, int, error) {
 	return w, h, nil
 }
 
+var imageErrors = httperr.Config{
+	Provider: providerName,
+	Sentinels: httperr.Sentinels{
+		AuthFailed:          image.ErrAuthFailed,
+		RateLimited:         image.ErrRateLimited,
+		InvalidRequest:      image.ErrInvalidRequest,
+		ProviderUnavailable: image.ErrProviderUnavailable,
+	},
+	// Together answers a content policy rejection with 400, which is a policy
+	// refusal rather than a malformed request.
+	Reclassify: func(status int, msg string) error {
+		if status == http.StatusBadRequest && isContentFilterMessage(msg) {
+			return image.ErrContentFiltered
+		}
+		return nil
+	},
+}
+
 // mapHTTPError converts an HTTP failure response into a wrapped image
 // sentinel error. The Together AI error envelope is decoded best-effort;
 // when it fails the raw body is included verbatim.
@@ -302,33 +320,7 @@ func mapHTTPError(resp *http.Response) error {
 	if json.Unmarshal(body, &env) == nil && env.Error.Message != "" {
 		msg = env.Error.Message
 	}
-
-	status := resp.StatusCode
-	var sentinel error
-	retryable := false
-	switch {
-	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		sentinel = image.ErrAuthFailed
-	case status == http.StatusTooManyRequests:
-		sentinel = image.ErrRateLimited
-		retryable = true
-	case status == http.StatusBadRequest:
-		// Together returns 400 for content policy violations — surface as
-		// content-filtered when the message hints at it; otherwise treat
-		// as an invalid request.
-		if isContentFilterMessage(msg) {
-			sentinel = image.ErrContentFiltered
-		} else {
-			sentinel = image.ErrInvalidRequest
-		}
-	case status >= 500:
-		sentinel = image.ErrProviderUnavailable
-		retryable = true
-	default:
-		sentinel = image.ErrProviderUnavailable
-		retryable = true
-	}
-	return errx.NewProviderError("togetherai", resp, sentinel, msg, retryable)
+	return httperr.Classify(imageErrors, resp, msg)
 }
 
 func isContentFilterMessage(msg string) bool {

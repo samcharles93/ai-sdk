@@ -17,7 +17,7 @@ import (
 
 	"github.com/samcharles93/ai-sdk/chat"
 	"github.com/samcharles93/ai-sdk/embed"
-	errx "github.com/samcharles93/ai-sdk/error"
+	"github.com/samcharles93/ai-sdk/internal/httperr"
 	"github.com/samcharles93/ai-sdk/rerank"
 )
 
@@ -250,29 +250,50 @@ func (p *Provider) doChat(ctx context.Context, body cohereChatRequest) (*http.Re
 	return p.client.Do(httpReq)
 }
 
+var chatErrors = httperr.Config{
+	Provider: "cohere",
+	Sentinels: httperr.Sentinels{
+		AuthFailed:          chat.ErrAuthFailed,
+		RateLimited:         chat.ErrRateLimited,
+		InvalidRequest:      chat.ErrInvalidRequest,
+		ContextLength:       chat.ErrContextLength,
+		ProviderUnavailable: chat.ErrProviderUnavailable,
+	},
+}
+
 func classifyHTTPError(resp *http.Response) error {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	snippet := chat.SanitizeErrorBody(body)
-	var base error
-	retryable := false
-	switch {
-	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		base = chat.ErrAuthFailed
-	case resp.StatusCode == http.StatusTooManyRequests:
-		base = chat.ErrRateLimited
-		retryable = true
-	case resp.StatusCode == http.StatusBadRequest && strings.Contains(strings.ToLower(snippet), "context length"):
-		base = chat.ErrContextLength
-	case resp.StatusCode == http.StatusBadRequest:
-		base = chat.ErrInvalidRequest
-	case resp.StatusCode >= 500:
-		base = chat.ErrProviderUnavailable
-		retryable = true
-	default:
-		base = chat.ErrProviderUnavailable
-		retryable = true
-	}
-	return errx.NewProviderError("cohere", resp, base, snippet, retryable)
+	return httperr.Classify(chatErrors, resp, chat.SanitizeErrorBody(body))
+}
+
+var embedErrors = httperr.Config{
+	Provider: "cohere",
+	Sentinels: httperr.Sentinels{
+		AuthFailed:          embed.ErrAuthFailed,
+		RateLimited:         embed.ErrRateLimited,
+		InvalidRequest:      embed.ErrInvalidRequest,
+		ProviderUnavailable: embed.ErrProviderUnavailable,
+	},
+}
+
+func classifyEmbedHTTPError(resp *http.Response) error {
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	return httperr.Classify(embedErrors, resp, chat.SanitizeErrorBody(body))
+}
+
+var rerankErrors = httperr.Config{
+	Provider: "cohere",
+	Sentinels: httperr.Sentinels{
+		AuthFailed:          rerank.ErrAuthFailed,
+		RateLimited:         rerank.ErrRateLimited,
+		InvalidRequest:      rerank.ErrInvalidRequest,
+		ProviderUnavailable: rerank.ErrProviderUnavailable,
+	},
+}
+
+func classifyRerankHTTPError(resp *http.Response) error {
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	return httperr.Classify(rerankErrors, resp, chat.SanitizeErrorBody(body))
 }
 
 // ---------------------------------------------------------------------------
@@ -549,10 +570,10 @@ type cohereEmbedMeta struct {
 // Embed produces one embedding vector per entry in req.Inputs.
 func (p *Provider) Embed(ctx context.Context, req embed.Request) (embed.Response, error) {
 	if req.Model == "" {
-		return embed.Response{}, fmt.Errorf("cohere: embed model is required: %w", chat.ErrInvalidRequest)
+		return embed.Response{}, fmt.Errorf("cohere: embed model is required: %w", embed.ErrInvalidRequest)
 	}
 	if len(req.Inputs) == 0 {
-		return embed.Response{}, fmt.Errorf("cohere: at least one input is required: %w", chat.ErrInvalidRequest)
+		return embed.Response{}, fmt.Errorf("cohere: at least one input is required: %w", embed.ErrInvalidRequest)
 	}
 
 	body := cohereEmbedRequest{
@@ -579,7 +600,7 @@ func (p *Provider) Embed(ctx context.Context, req embed.Request) (embed.Response
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return embed.Response{}, classifyHTTPError(resp)
+		return embed.Response{}, classifyEmbedHTTPError(resp)
 	}
 
 	var er cohereEmbedResponse
@@ -634,13 +655,13 @@ type cohereRerankMeta struct {
 // Rerank re-orders documents by relevance to the query.
 func (p *Provider) Rerank(ctx context.Context, req rerank.Request) (rerank.Response, error) {
 	if req.Model == "" {
-		return rerank.Response{}, fmt.Errorf("cohere: rerank model is required: %w", chat.ErrInvalidRequest)
+		return rerank.Response{}, fmt.Errorf("cohere: rerank model is required: %w", rerank.ErrInvalidRequest)
 	}
 	if req.Query == "" {
-		return rerank.Response{}, fmt.Errorf("cohere: query is required: %w", chat.ErrInvalidRequest)
+		return rerank.Response{}, fmt.Errorf("cohere: query is required: %w", rerank.ErrInvalidRequest)
 	}
 	if len(req.Documents) == 0 {
-		return rerank.Response{}, fmt.Errorf("cohere: at least one document is required: %w", chat.ErrInvalidRequest)
+		return rerank.Response{}, fmt.Errorf("cohere: at least one document is required: %w", rerank.ErrInvalidRequest)
 	}
 
 	body := cohereRerankRequest{
@@ -668,7 +689,7 @@ func (p *Provider) Rerank(ctx context.Context, req rerank.Request) (rerank.Respo
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return rerank.Response{}, classifyHTTPError(resp)
+		return rerank.Response{}, classifyRerankHTTPError(resp)
 	}
 
 	var rr cohereRerankResponse

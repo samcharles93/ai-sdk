@@ -49,7 +49,7 @@ func (p *Provider) GenerateSpeech(ctx context.Context, req speech.GenerateSpeech
 	}
 
 	var out wireT2AResponse
-	if err := p.doJSON(ctx, http.MethodPost, "/v1/t2a_v2", body, &out, speechSentinels); err != nil {
+	if err := p.doJSON(ctx, http.MethodPost, "/v1/t2a_v2", body, &out, speechErrors); err != nil {
 		return speech.GenerateSpeechResponse{}, err
 	}
 	if out.Data == nil || out.Data.Audio == "" {

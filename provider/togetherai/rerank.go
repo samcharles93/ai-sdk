@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/samcharles93/ai-sdk/internal/httperr"
 	"github.com/samcharles93/ai-sdk/rerank"
 )
 
@@ -69,7 +70,7 @@ func (p *Provider) Rerank(ctx context.Context, req rerank.Request) (rerank.Respo
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return rerank.Response{}, mapRerankHTTPError(resp.StatusCode, bodyBytes)
+		return rerank.Response{}, mapRerankHTTPError(resp, bodyBytes)
 	}
 
 	var decoded togetherRerankResponse
@@ -108,27 +109,23 @@ type togetherRerankUsage struct {
 	TotalTokens      int `json:"total_tokens"`
 }
 
-func mapRerankHTTPError(status int, body []byte) error {
+var rerankErrors = httperr.Config{
+	Provider: providerName,
+	Sentinels: httperr.Sentinels{
+		AuthFailed:          rerank.ErrAuthFailed,
+		RateLimited:         rerank.ErrRateLimited,
+		InvalidRequest:      rerank.ErrInvalidRequest,
+		ProviderUnavailable: rerank.ErrProviderUnavailable,
+	},
+}
+
+func mapRerankHTTPError(resp *http.Response, body []byte) error {
 	msg := string(bytes.TrimSpace(body))
 	var env togetherErrorEnvelope
 	if json.Unmarshal(body, &env) == nil && env.Error.Message != "" {
 		msg = env.Error.Message
 	}
-
-	var sentinel error
-	switch {
-	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		sentinel = rerank.ErrAuthFailed
-	case status == http.StatusTooManyRequests:
-		sentinel = rerank.ErrRateLimited
-	case status == http.StatusBadRequest:
-		sentinel = rerank.ErrInvalidRequest
-	case status >= 500:
-		sentinel = rerank.ErrProviderUnavailable
-	default:
-		sentinel = rerank.ErrProviderUnavailable
-	}
-	return fmt.Errorf("togetherai: HTTP %d: %s: %w", status, msg, sentinel)
+	return httperr.Classify(rerankErrors, resp, msg)
 }
 
 // Compile-time assertion that *Provider satisfies rerank.Provider.

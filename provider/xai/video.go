@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/samcharles93/ai-sdk/chat"
-	errx "github.com/samcharles93/ai-sdk/error"
+	"github.com/samcharles93/ai-sdk/internal/httperr"
 	"github.com/samcharles93/ai-sdk/video"
 )
 
@@ -296,26 +296,19 @@ func mapResolution(res string) string {
 	}
 }
 
+var videoErrors = httperr.Config{
+	Provider: "xai",
+	Sentinels: httperr.Sentinels{
+		AuthFailed:          video.ErrAuthFailed,
+		RateLimited:         video.ErrRateLimited,
+		InvalidRequest:      video.ErrInvalidRequest,
+		ProviderUnavailable: video.ErrProviderUnavailable,
+	},
+}
+
 func classifyVideoHTTPError(resp *http.Response) error {
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	snippet := chat.SanitizeErrorBody(b)
-	code := resp.StatusCode
-	var base error
-	retryable := false
-	switch {
-	case code == 401 || code == 403:
-		base = video.ErrAuthFailed
-	case code == 429:
-		base = video.ErrRateLimited
-		retryable = true
-	case code >= 500:
-		base = video.ErrProviderUnavailable
-		retryable = true
-	default:
-		base = video.ErrProviderUnavailable
-		retryable = true
-	}
-	return errx.NewProviderError("xai", resp, base, snippet, retryable)
+	return httperr.Classify(videoErrors, resp, chat.SanitizeErrorBody(b))
 }
 
 // Compile-time assertion that *Provider satisfies video.Provider.

@@ -6,13 +6,34 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 
+	"github.com/samcharles93/ai-sdk/chat"
 	"github.com/samcharles93/ai-sdk/decide"
+	"github.com/samcharles93/ai-sdk/internal/httperr"
 )
 
 var _ decide.Provider = (*Provider)(nil)
+
+var decideErrors = httperr.Config{
+	Provider: "openai",
+	Sentinels: httperr.Sentinels{
+		AuthFailed:          decide.ErrAuthFailed,
+		RateLimited:         decide.ErrRateLimited,
+		InvalidRequest:      decide.ErrInvalidRequest,
+		ProviderUnavailable: decide.ErrProviderUnavailable,
+	},
+	// 501 means the server does not implement the capability at all, which a
+	// retry cannot change.
+	Reclassify: func(status int, _ string) error {
+		if status == http.StatusNotImplemented {
+			return decide.ErrUnsupported
+		}
+		return nil
+	},
+}
 
 type DecideOptions struct {
 	SafetyIdentifier string `json:"safety_identifier,omitempty"`
@@ -63,18 +84,8 @@ func (p *Provider) Decide(ctx context.Context, req decide.Request) (decide.Respo
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		base := decide.ErrProviderUnavailable
-		switch resp.StatusCode {
-		case 400, 422:
-			base = decide.ErrInvalidRequest
-		case 401, 403:
-			base = decide.ErrAuthFailed
-		case 429:
-			base = decide.ErrRateLimited
-		case 501:
-			base = decide.ErrUnsupported
-		}
-		return decide.Response{}, fmt.Errorf("openai decisions: HTTP %d: %w", resp.StatusCode, base)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return decide.Response{}, httperr.Classify(decideErrors, resp, chat.SanitizeErrorBody(body))
 	}
 	var wire struct {
 		Model   string           `json:"model"`
