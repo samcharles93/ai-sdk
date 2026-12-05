@@ -206,7 +206,11 @@ func buildBody(req chat.Request) ([]byte, []chat.Warning, error) {
 	var systemTexts []string
 	var allWarnings []chat.Warning
 	contents := make([]wireContent, 0, len(req.Messages))
+	toolTurn := -1 // index of the open tool-result turn, to merge consecutive ones
 	for _, m := range req.Messages {
+		if m.Role != chat.RoleTool {
+			toolTurn = -1
+		}
 		switch m.Role {
 		case chat.RoleSystem:
 			_, textOnly, ws := partsFromMessage(m)
@@ -253,23 +257,26 @@ func buildBody(req chat.Request) ([]byte, []chat.Warning, error) {
 			if name == "" {
 				name = m.ToolCallID
 			}
-			var resp jsontext.Value
-			if strings.TrimSpace(m.Content) == "" {
-				resp = jsontext.Value(`{}`)
-			} else if err := json.Unmarshal([]byte(m.Content), &resp); err != nil {
-				// Not valid JSON — wrap as {"output": <content>}.
-				wrapped, mErr := json.Marshal(map[string]string{"output": m.Content})
-				if mErr != nil {
-					return nil, nil, fmt.Errorf("gemini: wrap tool result: %w", mErr)
+			// functionResponse.response is a protobuf Struct, so only a JSON
+			// object can go through unwrapped. Everything else is text.
+			resp := jsontext.Value(`{}`)
+			if trimmed := strings.TrimSpace(m.Content); trimmed != "" {
+				if trimmed[0] != '{' || json.Unmarshal([]byte(m.Content), &resp) != nil {
+					wrapped, mErr := json.Marshal(map[string]string{"output": m.Content})
+					if mErr != nil {
+						return nil, nil, fmt.Errorf("gemini: wrap tool result: %w", mErr)
+					}
+					resp = jsontext.Value(wrapped)
 				}
-				resp = jsontext.Value(wrapped)
 			}
-			contents = append(contents, wireContent{
-				Role: "user",
-				Parts: []wirePart{{
-					FunctionResponse: &wireFunctionResponse{Name: name, Response: resp},
-				}},
-			})
+			part := wirePart{FunctionResponse: &wireFunctionResponse{Name: name, Response: resp}}
+			// Gemini rejects a tool step split over several user turns.
+			if toolTurn >= 0 {
+				contents[toolTurn].Parts = append(contents[toolTurn].Parts, part)
+				continue
+			}
+			toolTurn = len(contents)
+			contents = append(contents, wireContent{Role: "user", Parts: []wirePart{part}})
 		default:
 			contents = append(contents, wireContent{
 				Role:  "user",

@@ -279,6 +279,71 @@ func TestChat_ToolResultContents(t *testing.T) {
 		}
 	})
 
+	t.Run("json primitives and arrays wrapped", func(t *testing.T) {
+		for _, content := range []string{`42`, `"ok"`, `[1, 2]`} {
+			var gotBody map[string]any
+			p, _ := newTestProvider(t, func(w http.ResponseWriter, r *http.Request) {
+				_ = json.UnmarshalRead(r.Body, &gotBody)
+				_, _ = io.WriteString(w, `{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}`)
+			})
+			_, err := p.Chat(context.Background(), chat.Request{
+				Model: "m",
+				Messages: []chat.Message{
+					{Role: chat.RoleUser, Content: "q"},
+					{Role: chat.RoleTool, Name: "echo", Content: content},
+				},
+			})
+			if err != nil {
+				t.Fatalf("Chat(%s): %v", content, err)
+			}
+			parts := gotBody["contents"].([]any)[1].(map[string]any)["parts"].([]any)
+			fr := parts[0].(map[string]any)["functionResponse"].(map[string]any)
+			respObj, ok := fr["response"].(map[string]any)
+			if !ok {
+				t.Fatalf("response for %s not an object: %T", content, fr["response"])
+			}
+			if respObj["output"] != content {
+				t.Errorf("output for %s: %v", content, respObj["output"])
+			}
+		}
+	})
+
+	t.Run("consecutive results share one turn", func(t *testing.T) {
+		var gotBody map[string]any
+		p, _ := newTestProvider(t, func(w http.ResponseWriter, r *http.Request) {
+			_ = json.UnmarshalRead(r.Body, &gotBody)
+			_, _ = io.WriteString(w, `{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}`)
+		})
+		_, err := p.Chat(context.Background(), chat.Request{
+			Model: "m",
+			Messages: []chat.Message{
+				{Role: chat.RoleUser, Content: "q"},
+				{Role: chat.RoleTool, Name: "get_weather", Content: `{"temp":18}`},
+				{Role: chat.RoleTool, Name: "get_time", Content: `{"tz":"UTC"}`},
+			},
+		})
+		if err != nil {
+			t.Fatalf("Chat: %v", err)
+		}
+		contents := gotBody["contents"].([]any)
+		if len(contents) != 2 {
+			t.Fatalf("contents len: got %d want 2", len(contents))
+		}
+		toolTurn := contents[1].(map[string]any)
+		if toolTurn["role"] != "user" {
+			t.Errorf("tool turn role: got %v want user", toolTurn["role"])
+		}
+		parts := toolTurn["parts"].([]any)
+		var gotNames []string
+		for _, part := range parts {
+			fr := part.(map[string]any)["functionResponse"].(map[string]any)
+			gotNames = append(gotNames, fr["name"].(string))
+		}
+		if want := []string{"get_weather", "get_time"}; !reflect.DeepEqual(gotNames, want) {
+			t.Errorf("functionResponse names: got %v want %v", gotNames, want)
+		}
+	})
+
 	t.Run("name fallback to tool_call_id", func(t *testing.T) {
 		var gotBody map[string]any
 		p, _ := newTestProvider(t, func(w http.ResponseWriter, r *http.Request) {
