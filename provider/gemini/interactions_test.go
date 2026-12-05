@@ -172,7 +172,7 @@ func TestInteractionsChatResponse(t *testing.T) {
 			})
 			resp, err := p.Chat(context.Background(), chat.Request{
 				Model: "gemini-4-argon", Messages: []chat.Message{{Role: chat.RoleUser, Content: "q"}},
-				ProviderOptions: map[string]any{"gemini": interactionsOptions{Background: tt.background}},
+				ProviderOptions: map[string]any{"gemini": InteractionsOptions{Background: tt.background}},
 			})
 			if !reflect.DeepEqual(calls, tt.calls) {
 				t.Errorf("calls = %v, want %v", calls, tt.calls)
@@ -191,7 +191,7 @@ func TestInteractionsChatResponse(t *testing.T) {
 				Parts: chat.Parts{
 					chat.ReasoningPart{
 						Text:             "thinking",
-						ProviderMetadata: map[string]any{"gemini": map[string]any{"thought_signature": "sig"}},
+						ProviderMetadata: map[string]any{thoughtSignatureKey: "sig"},
 					},
 					chat.TextPart{Text: "Let me check."},
 				},
@@ -261,7 +261,7 @@ func TestInteractionsStream(t *testing.T) {
 			})
 			s, err := p.ChatStream(context.Background(), chat.Request{
 				Model: "m", Messages: []chat.Message{{Role: chat.RoleUser, Content: "q"}},
-				ProviderOptions: map[string]any{"gemini": interactionsOptions{Background: tt.background}},
+				ProviderOptions: map[string]any{"gemini": InteractionsOptions{Background: tt.background}},
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -387,7 +387,7 @@ func TestInteractions_ReasoningPartRoundTrip(t *testing.T) {
 					chat.ReasoningPart{
 						Text: "step 1 reasoning",
 						ProviderMetadata: map[string]any{
-							"gemini": map[string]any{"thought_signature": "sig_turn1"},
+							thoughtSignatureKey: "sig_turn1",
 						},
 					},
 					chat.TextPart{Text: "step 1 answer"},

@@ -258,25 +258,13 @@ func assistantSteps(m chat.Message) ([]jsontext.Value, error) {
 	return raw, nil
 }
 
+// thoughtSignatureKey carries a thought's replay signature on a ReasoningPart's
+// ProviderMetadata, mirrored from the provider-options bucket.
+const thoughtSignatureKey = "gemini:thought_signature"
+
 func extractThoughtSignature(meta map[string]any) string {
-	if meta == nil {
-		return ""
-	}
-	if sig, ok := meta["thought_signature"].(string); ok && sig != "" {
-		return sig
-	}
-	if sig, ok := meta["signature"].(string); ok && sig != "" {
-		return sig
-	}
-	if g, ok := meta["gemini"].(map[string]any); ok {
-		if sig, ok := g["thought_signature"].(string); ok && sig != "" {
-			return sig
-		}
-		if sig, ok := g["signature"].(string); ok && sig != "" {
-			return sig
-		}
-	}
-	return ""
+	sig, _ := meta[thoughtSignatureKey].(string)
+	return sig
 }
 
 func (p *Interactions) buildBody(req chat.Request, stream bool) (map[string]any, []chat.Warning, error) {
@@ -303,6 +291,8 @@ func (p *Interactions) buildBody(req chat.Request, stream bool) (map[string]any,
 				return nil, nil, err
 			}
 			if len(m.ToolCalls) == 0 {
+				// Replayed steps carry the call IDs a later tool result must
+				// name, so index them when the message itself has no ToolCalls.
 				for _, rawStep := range steps {
 					var s ixStep
 					if err := json.Unmarshal(rawStep, &s); err == nil && s.Type == "function_call" {
@@ -563,11 +553,7 @@ func interactionResponse(model string, ix ixInteraction) (chat.Response, error) 
 			summary := contentText(step.Summary)
 			var meta map[string]any
 			if step.Signature != "" {
-				meta = map[string]any{
-					"gemini": map[string]any{
-						"thought_signature": step.Signature,
-					},
-				}
+				meta = map[string]any{thoughtSignatureKey: step.Signature}
 			}
 			if summary != "" || step.Signature != "" {
 				out.Parts = append(out.Parts, chat.ReasoningPart{
