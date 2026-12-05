@@ -19,6 +19,7 @@ import (
 	"net/http"
 
 	"github.com/samcharles93/ai-sdk/chat"
+	"github.com/samcharles93/ai-sdk/internal/httperr"
 	"github.com/samcharles93/ai-sdk/transcribe"
 	"github.com/samcharles93/ai-sdk/util"
 )
@@ -72,9 +73,8 @@ type Config struct {
 	IncludeFields bool
 	// ClassifyError, when non-nil, builds the error returned for a non-2xx
 	// response. It receives the HTTP response (for headers such as
-	// Retry-After / X-Request-Id) and the sanitised body snippet. When nil a
-	// default classification is used (a plain fmt.Errorf wrapping
-	// [ErrorForStatus]).
+	// Retry-After / X-Request-Id) and the sanitised body snippet. When nil the
+	// transcribe sentinels are applied through [httperr.Classify].
 	ClassifyError func(resp *http.Response, snippet string) error
 }
 
@@ -114,7 +114,7 @@ func Transcribe(ctx context.Context, cfg Config, req transcribe.TranscribeReques
 		if cfg.ClassifyError != nil {
 			return transcribe.TranscribeResponse{}, cfg.ClassifyError(resp, snippet)
 		}
-		return transcribe.TranscribeResponse{}, defaultError(cfg.Provider, resp.StatusCode, snippet)
+		return transcribe.TranscribeResponse{}, defaultError(cfg.Provider, resp, snippet)
 	}
 
 	var wr wireTranscriptionResponse
@@ -238,23 +238,15 @@ func buildForm(cfg Config, req transcribe.TranscribeRequest) (*bytes.Buffer, str
 	return body, writer.FormDataContentType(), nil
 }
 
-// ErrorForStatus maps a Whisper transcription HTTP status code to the
-// corresponding transcribe sentinel error. It is shared by every provider so
-// the classification switch lives in one place rather than being duplicated.
-func ErrorForStatus(code int) error {
-	switch code {
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return transcribe.ErrAuthFailed
-	case http.StatusTooManyRequests:
-		return transcribe.ErrRateLimited
-	default:
-		return transcribe.ErrProviderUnavailable
-	}
+// transcribeSentinels is the sentinel set a Whisper classification maps onto.
+var transcribeSentinels = httperr.Sentinels{
+	AuthFailed:          transcribe.ErrAuthFailed,
+	RateLimited:         transcribe.ErrRateLimited,
+	InvalidRequest:      transcribe.ErrInvalidRequest,
+	ProviderUnavailable: transcribe.ErrProviderUnavailable,
 }
 
-// defaultError builds the plain wrapped error used when Config.ClassifyError
-// is nil. It reproduces the "<provider>: status %d: <snippet>: <sentinel>"
-// shape some providers (openai) return for non-2xx responses.
-func defaultError(provider string, code int, snippet string) error {
-	return fmt.Errorf("%s: status %d: %s: %w", provider, code, snippet, ErrorForStatus(code))
+// defaultError classifies a non-2xx response when Config.ClassifyError is nil.
+func defaultError(provider string, resp *http.Response, snippet string) error {
+	return httperr.Classify(httperr.Config{Provider: provider, Sentinels: transcribeSentinels}, resp, snippet)
 }

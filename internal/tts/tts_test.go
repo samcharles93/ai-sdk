@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	errx "github.com/samcharles93/ai-sdk/error"
 	"github.com/samcharles93/ai-sdk/speech"
 )
 
@@ -163,16 +164,18 @@ func TestGenerate_ValidationErrors(t *testing.T) {
 
 func TestGenerate_DefaultErrorClassification(t *testing.T) {
 	tests := []struct {
-		status int
-		want   error
+		status        int
+		want          error
+		wantRetryable bool
 	}{
-		{http.StatusUnauthorized, speech.ErrAuthFailed},
-		{http.StatusForbidden, speech.ErrAuthFailed},
-		{http.StatusBadRequest, speech.ErrInvalidRequest},
-		{http.StatusNotFound, speech.ErrInvalidRequest},
-		{http.StatusUnprocessableEntity, speech.ErrInvalidRequest},
-		{http.StatusTooManyRequests, speech.ErrRateLimited},
-		{http.StatusInternalServerError, speech.ErrProviderUnavailable},
+		{http.StatusUnauthorized, speech.ErrAuthFailed, false},
+		{http.StatusForbidden, speech.ErrAuthFailed, false},
+		{http.StatusBadRequest, speech.ErrInvalidRequest, false},
+		{http.StatusNotFound, speech.ErrInvalidRequest, false},
+		{http.StatusUnprocessableEntity, speech.ErrInvalidRequest, false},
+		{http.StatusTooManyRequests, speech.ErrRateLimited, true},
+		{http.StatusInternalServerError, speech.ErrProviderUnavailable, true},
+		{http.StatusServiceUnavailable, speech.ErrProviderUnavailable, true},
 	}
 	for _, tc := range tests {
 		t.Run(http.StatusText(tc.status), func(t *testing.T) {
@@ -186,6 +189,13 @@ func TestGenerate_DefaultErrorClassification(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), "testprov: status") {
 				t.Fatalf("error %q should name the provider and status", err)
+			}
+			var perr *errx.ProviderError
+			if !errors.As(err, &perr) {
+				t.Fatalf("expected *errx.ProviderError, got %T", err)
+			}
+			if perr.Retryable != tc.wantRetryable {
+				t.Errorf("Retryable = %v, want %v", perr.Retryable, tc.wantRetryable)
 			}
 		})
 	}

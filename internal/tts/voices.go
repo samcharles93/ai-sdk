@@ -51,7 +51,7 @@ func ListVoices(ctx context.Context, cfg Config, model string) ([]speech.Voice, 
 		if cfg.ClassifyError != nil {
 			return nil, cfg.ClassifyError(resp, snippet)
 		}
-		return nil, defaultError(cfg.Provider, resp.StatusCode, snippet)
+		return nil, defaultError(cfg.Provider, resp, snippet)
 	}
 
 	var payload struct {

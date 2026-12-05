@@ -3,6 +3,7 @@ package whisper
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	errx "github.com/samcharles93/ai-sdk/error"
 	"github.com/samcharles93/ai-sdk/transcribe"
 )
 
@@ -65,57 +67,47 @@ func TestTranscribe_Success(t *testing.T) {
 	}
 }
 
-func TestTranscribe_DefaultError_RateLimited(t *testing.T) {
-	srv := newTestServer(t, http.StatusTooManyRequests, `{"error":"slow down"}`, nil)
+// TestTranscribe_DefaultErrorClassification covers the classification used
+// when Config.ClassifyError is nil: only 408, 429 and 5xx are retryable, every
+// other status is terminal.
+func TestTranscribe_DefaultErrorClassification(t *testing.T) {
+	tests := []struct {
+		status        int
+		want          error
+		wantRetryable bool
+	}{
+		{http.StatusForbidden, transcribe.ErrAuthFailed, false},
+		{http.StatusBadRequest, transcribe.ErrInvalidRequest, false},
+		{http.StatusRequestEntityTooLarge, transcribe.ErrInvalidRequest, false},
+		{http.StatusUnprocessableEntity, transcribe.ErrInvalidRequest, false},
+		{http.StatusTooManyRequests, transcribe.ErrRateLimited, true},
+		{http.StatusInternalServerError, transcribe.ErrProviderUnavailable, true},
+		{http.StatusServiceUnavailable, transcribe.ErrProviderUnavailable, true},
+	}
+	for _, tc := range tests {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			srv := newTestServer(t, tc.status, `{"error":"boom"}`, nil)
 
-	_, err := Transcribe(context.Background(), Config{
-		Provider:   "openai",
-		BaseURL:    srv.URL,
-		APIKey:     "k",
-		HTTPClient: srv.Client(),
-	}, transcribe.TranscribeRequest{Model: "whisper-1", Audio: []byte("a")})
-	if err == nil {
-		t.Fatal("expected error")
-	}
-	if !errors.Is(err, transcribe.ErrRateLimited) {
-		t.Errorf("expected ErrRateLimited, got %v", err)
-	}
-	if !strings.HasPrefix(err.Error(), "openai: status 429:") {
-		t.Errorf("unexpected error string: %q", err.Error())
-	}
-}
-
-func TestTranscribe_DefaultError_Forbidden(t *testing.T) {
-	srv := newTestServer(t, http.StatusForbidden, `{"error":"denied"}`, nil)
-
-	_, err := Transcribe(context.Background(), Config{
-		Provider:   "openai",
-		BaseURL:    srv.URL,
-		APIKey:     "k",
-		HTTPClient: srv.Client(),
-	}, transcribe.TranscribeRequest{Model: "whisper-1", Audio: []byte("a")})
-	if err == nil {
-		t.Fatal("expected error")
-	}
-	if !errors.Is(err, transcribe.ErrAuthFailed) {
-		t.Errorf("expected ErrAuthFailed, got %v", err)
-	}
-}
-
-func TestTranscribe_DefaultError_Server(t *testing.T) {
-	srv := newTestServer(t, http.StatusInternalServerError, `{"error":"boom"}`, nil)
-
-	_, err := Transcribe(context.Background(), Config{
-		Provider:   "openai",
-		BaseURL:    srv.URL,
-		APIKey:     "k",
-		HTTPClient: srv.Client(),
-	}, transcribe.TranscribeRequest{Model: "whisper-1", Audio: []byte("a")})
-	if err == nil {
-		t.Fatal("expected error")
-	}
-	if !errors.Is(err, transcribe.ErrProviderUnavailable) {
-		t.Errorf("expected ErrProviderUnavailable, got %v", err)
+			_, err := Transcribe(context.Background(), Config{
+				Provider:   "openai",
+				BaseURL:    srv.URL,
+				APIKey:     "k",
+				HTTPClient: srv.Client(),
+			}, transcribe.TranscribeRequest{Model: "whisper-1", Audio: []byte("a")})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("expected %v, got %v", tc.want, err)
+			}
+			if !strings.HasPrefix(err.Error(), fmt.Sprintf("openai: status %d: ", tc.status)) {
+				t.Errorf("unexpected error string: %q", err.Error())
+			}
+			var perr *errx.ProviderError
+			if !errors.As(err, &perr) {
+				t.Fatalf("expected *errx.ProviderError, got %T", err)
+			}
+			if perr.Retryable != tc.wantRetryable {
+				t.Errorf("Retryable = %v, want %v", perr.Retryable, tc.wantRetryable)
+			}
+		})
 	}
 }
 
@@ -266,20 +258,5 @@ func TestTranscribe_MissingAudio(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "audio data is required") {
 		t.Errorf("unexpected error: %v", err)
-	}
-}
-
-func TestErrorForStatus(t *testing.T) {
-	cases := map[int]error{
-		http.StatusUnauthorized:        transcribe.ErrAuthFailed,
-		http.StatusForbidden:           transcribe.ErrAuthFailed,
-		http.StatusTooManyRequests:     transcribe.ErrRateLimited,
-		http.StatusInternalServerError: transcribe.ErrProviderUnavailable,
-		http.StatusBadRequest:          transcribe.ErrProviderUnavailable,
-	}
-	for code, want := range cases {
-		if got := ErrorForStatus(code); !errors.Is(got, want) {
-			t.Errorf("ErrorForStatus(%d) = %v, want %v", code, got, want)
-		}
 	}
 }
