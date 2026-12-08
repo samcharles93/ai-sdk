@@ -22,6 +22,7 @@ tasks:
       - task: deadcode
       - go test ./...
       - task: check:examples
+      - task: check:codemode
 
   check:examples:
     desc: Build and vet the examples module, which task check otherwise never sees
@@ -30,6 +31,14 @@ tasks:
       - test -z "$(gofumpt -l .)" || { gofumpt -l .; echo "run task fmt"; exit 1; }
       - go build ./...
       - go vet ./...
+
+  check:codemode:
+    desc: Build, vet and test the codemode module, which task check otherwise never sees
+    dir: codemode
+    cmds:
+      - test -z "$(gofumpt -l .)" || { gofumpt -l .; echo "run task fmt"; exit 1; }
+      - go vet ./...
+      - go test ./...
 
   fmt:
     desc: Format all Go source files
@@ -84,6 +93,7 @@ tasks:
     cmds:
       - go mod tidy
       - cd ai-sdk-examples && go mod tidy
+      - cd codemode && go mod tidy
 
   clean:
     desc: Remove build and coverage artefacts
