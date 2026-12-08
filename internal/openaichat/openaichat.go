@@ -93,10 +93,19 @@ type wireUsage struct {
 	PromptCacheHitTokens int `json:"prompt_cache_hit_tokens"`
 }
 
+type wireResponseMessage struct {
+	Role             string         `json:"role"`
+	Content          any            `json:"content"`
+	ReasoningContent string         `json:"reasoning_content,omitempty"`
+	Name             string         `json:"name,omitempty"`
+	ToolCalls        []wireToolCall `json:"tool_calls,omitempty"`
+	ToolCallID       string         `json:"tool_call_id,omitempty"`
+}
+
 type wireChoice struct {
-	Index        int         `json:"index"`
-	Message      wireMessage `json:"message"`
-	FinishReason string      `json:"finish_reason"`
+	Index        int                 `json:"index"`
+	Message      wireResponseMessage `json:"message"`
+	FinishReason string              `json:"finish_reason"`
 }
 
 type wireResponse struct {
@@ -119,7 +128,7 @@ type wireDeltaToolCall struct {
 
 type wireDelta struct {
 	Role             string              `json:"role,omitempty"`
-	Content          string              `json:"content,omitempty"`
+	Content          any                 `json:"content,omitempty"`
 	ReasoningContent string              `json:"reasoning_content,omitempty"`
 	ToolCalls        []wireDeltaToolCall `json:"tool_calls,omitempty"`
 }
@@ -386,17 +395,25 @@ func decodeResponse(cfg Config, reader io.Reader, warnings []chat.Warning) (chat
 		return out, nil
 	}
 	c := wr.Choices[0]
-	out.Content = c.Message.Content
+	contentText, contentReasoning := ExtractContent(c.Message.Content)
+	out.Content = contentText
 	out.FinishReason = c.FinishReason
 	if c.Message.Role != "" {
 		out.Role = chat.Role(c.Message.Role)
 	}
-	if cfg.ReasoningContent && c.Message.ReasoningContent != "" {
-		out.Parts = append(out.Parts, chat.ReasoningPart{Text: c.Message.ReasoningContent})
+	var reasoning string
+	if cfg.ReasoningContent {
+		reasoning = c.Message.ReasoningContent
+	}
+	if contentReasoning != "" {
+		reasoning += contentReasoning
+	}
+	if reasoning != "" {
+		out.Parts = append(out.Parts, chat.ReasoningPart{Text: reasoning})
 	}
 	// Populate canonical Parts: TextPart from content.
-	if c.Message.Content != "" {
-		out.Parts = append(out.Parts, chat.TextPart{Text: c.Message.Content})
+	if contentText != "" {
+		out.Parts = append(out.Parts, chat.TextPart{Text: contentText})
 	}
 	if len(c.Message.ToolCalls) > 0 {
 		tcs := make([]chat.ToolCall, len(c.Message.ToolCalls))

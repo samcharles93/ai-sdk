@@ -120,11 +120,15 @@ func (s *stream) Next(ctx context.Context) (chat.Chunk, error) {
 		if role == "" {
 			role = chat.RoleAssistant
 		}
+		deltaText, contentReasoning := ExtractContent(c.Delta.Content)
 		// Some providers emit reasoning_content on every delta; others have no
 		// such field, and a chunk carrying only one must not be read as content.
 		var reasoning string
 		if s.cfg.ReasoningContent {
 			reasoning = c.Delta.ReasoningContent
+		}
+		if contentReasoning != "" {
+			reasoning += contentReasoning
 		}
 		var tcDeltas []chat.ToolCallDelta
 		if len(c.Delta.ToolCalls) > 0 {
@@ -150,9 +154,9 @@ func (s *stream) Next(ctx context.Context) (chat.Chunk, error) {
 			// If this same chunk also carried delta content or tool-call
 			// deltas, emit those now and let the buffered final go out on
 			// the next call.
-			if c.Delta.Content != "" || reasoning != "" || len(tcDeltas) > 0 {
+			if deltaText != "" || reasoning != "" || len(tcDeltas) > 0 {
 				out := chat.Chunk{
-					Delta:          c.Delta.Content,
+					Delta:          deltaText,
 					ReasoningDelta: reasoning,
 					Role:           role,
 					ToolCallDeltas: tcDeltas,
@@ -166,7 +170,7 @@ func (s *stream) Next(ctx context.Context) (chat.Chunk, error) {
 			continue
 		}
 		out := chat.Chunk{
-			Delta:          c.Delta.Content,
+			Delta:          deltaText,
 			ReasoningDelta: reasoning,
 			Role:           role,
 			ToolCallDeltas: tcDeltas,

@@ -2,9 +2,11 @@ package openaichat
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/samcharles93/ai-sdk/chat"
@@ -81,5 +83,90 @@ func TestContextHeaders(t *testing.T) {
 				t.Errorf("%s: got %q, want %q", tt.key, got.Get(tt.key), tt.want)
 			}
 		})
+	}
+}
+
+func TestExtractContent(t *testing.T) {
+	tests := []struct {
+		name          string
+		in            any
+		wantText      string
+		wantReasoning string
+	}{
+		{name: "nil", in: nil},
+		{name: "string", in: "plain", wantText: "plain"},
+		{
+			name: "mixed blocks",
+			in: []any{
+				"lead ",
+				map[string]any{"type": "text", "text": "a"},
+				map[string]any{"type": "output_text", "text": "b"},
+				map[string]any{"text": "c"},
+				map[string]any{"type": "thinking", "thinking": "t1"},
+				map[string]any{"type": "thinking", "thinking": []any{map[string]any{"type": "text", "text": "t2"}}},
+				map[string]any{"type": "reasoning", "text": "t3"},
+				map[string]any{"type": "thought", "content": "t4"},
+			},
+			wantText:      "lead abc",
+			wantReasoning: "t1t2t3t4",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			gotText, gotReasoning := ExtractContent(tc.in)
+			if gotText != tc.wantText || gotReasoning != tc.wantReasoning {
+				t.Errorf("ExtractContent() = (%q, %q), want (%q, %q)", gotText, gotReasoning, tc.wantText, tc.wantReasoning)
+			}
+		})
+	}
+}
+
+func TestChatStream_ArrayDeltaContent(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, event := range []string{
+			`data: {"id":"1","model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":[{"type":"thinking","text":"hmm"}]}}]}` + "\n\n",
+			`data: {"id":"1","model":"m","choices":[{"index":0,"delta":{"content":[{"type":"text","text":"hi"}]}}]}` + "\n\n",
+			`data: {"id":"1","model":"m","choices":[{"index":0,"delta":{"content":"!"},"finish_reason":"stop"}]}` + "\n\n",
+			"data: [DONE]\n\n",
+		} {
+			_, _ = io.WriteString(w, event)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := Config{
+		Provider:   "test",
+		URL:        srv.URL,
+		AuthHeader: "Authorization",
+		AuthValue:  "Bearer key",
+		HTTPClient: srv.Client(),
+	}
+	stream, err := ChatStream(context.Background(), cfg, chat.Request{
+		Model:    "m",
+		Messages: []chat.Message{{Role: chat.RoleUser, Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("ChatStream: %v", err)
+	}
+	defer stream.Close()
+
+	var text, reasoning strings.Builder
+	for {
+		chunk, err := stream.Next(context.Background())
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("stream.Next: %v", err)
+		}
+		text.WriteString(chunk.Delta)
+		reasoning.WriteString(chunk.ReasoningDelta)
+	}
+	if text.String() != "hi!" {
+		t.Errorf("text = %q, want %q", text.String(), "hi!")
+	}
+	if reasoning.String() != "hmm" {
+		t.Errorf("reasoning = %q, want %q", reasoning.String(), "hmm")
 	}
 }

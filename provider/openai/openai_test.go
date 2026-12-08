@@ -1229,3 +1229,88 @@ func TestChatCompletions_DecodeResponse_RejectsOversizedBody(t *testing.T) {
 		t.Fatal("expected an error for an oversized body")
 	}
 }
+
+func TestChatStream_ArrayDeltaContent(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, event := range []string{
+			`data: {"id":"s1","model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":[{"type":"thinking","thinking":[{"type":"text","text":"plan"}]}]}}]}` + "\n\n",
+			`data: {"id":"s1","model":"m","choices":[{"index":0,"delta":{"content":[{"type":"text","text":"He"},{"type":"output_text","text":"llo"}]}}]}` + "\n\n",
+			`data: {"id":"s1","model":"m","choices":[{"index":0,"delta":{"content":" world"}}]}` + "\n\n",
+			`data: {"id":"s1","model":"m","choices":[{"index":0,"delta":{"content":null},"finish_reason":"stop"}]}` + "\n\n",
+			"data: [DONE]\n\n",
+		} {
+			_, _ = io.WriteString(w, event)
+		}
+	}))
+	defer srv.Close()
+
+	p, err := New(Config{APIKey: "k", BaseURL: srv.URL, Compatible: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := p.ChatStream(context.Background(), chat.Request{
+		Model:    "m",
+		Messages: []chat.Message{{Role: chat.RoleUser, Content: "hello"}},
+	})
+	if err != nil {
+		t.Fatalf("ChatStream: %v", err)
+	}
+	defer stream.Close()
+
+	var text, reasoning strings.Builder
+	for {
+		chunk, err := stream.Next(context.Background())
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("stream.Next: %v", err)
+		}
+		text.WriteString(chunk.Delta)
+		reasoning.WriteString(chunk.ReasoningDelta)
+	}
+	if text.String() != "Hello world" {
+		t.Errorf("text = %q, want %q", text.String(), "Hello world")
+	}
+	if reasoning.String() != "plan" {
+		t.Errorf("reasoning = %q, want %q", reasoning.String(), "plan")
+	}
+}
+
+func TestChat_NonStreamingArrayContent(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{
+			"id":"resp-arr",
+			"model":"m",
+			"choices":[{"index":0,"message":{"role":"assistant","content":[
+				{"type":"thinking","thinking":[{"type":"text","text":"step 1"}]},
+				{"type":"text","text":"answer"}
+			]},"finish_reason":"stop"}]
+		}`)
+	}))
+	defer srv.Close()
+
+	p, err := New(Config{APIKey: "k", BaseURL: srv.URL, Compatible: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := p.Chat(context.Background(), chat.Request{
+		Model:    "m",
+		Messages: []chat.Message{{Role: chat.RoleUser, Content: "hello"}},
+	})
+	if err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+	if resp.Content != "answer" {
+		t.Errorf("Content = %q, want %q", resp.Content, "answer")
+	}
+	wantParts := chat.Parts{
+		chat.ReasoningPart{Text: "step 1"},
+		chat.TextPart{Text: "answer"},
+	}
+	if !reflect.DeepEqual(resp.Parts, wantParts) {
+		t.Errorf("Parts = %#v, want %#v", resp.Parts, wantParts)
+	}
+}

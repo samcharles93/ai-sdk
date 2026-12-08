@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/samcharles93/ai-sdk/chat"
+	"github.com/samcharles93/ai-sdk/internal/openaichat"
 )
 
 type chatCompletionsAPI struct {
@@ -113,7 +114,7 @@ type chatCompletionsDeltaToolCall struct {
 
 type chatCompletionsDelta struct {
 	Role             string                         `json:"role,omitempty"`
-	Content          string                         `json:"content,omitempty"`
+	Content          any                            `json:"content,omitempty"`
 	ToolCalls        []chatCompletionsDeltaToolCall `json:"tool_calls,omitempty"`
 	ReasoningContent string                         `json:"reasoning_content,omitempty"`
 	Reasoning        string                         `json:"reasoning,omitempty"`
@@ -300,12 +301,17 @@ func (chatCompletionsAPI) decodeResponse(reader io.Reader, warnings []chat.Warni
 		return response, nil
 	}
 	choice := wireResponse.Choices[0]
-	response.Content = extractTextContent(choice.Message.Content)
+	contentText, contentReasoning := openaichat.ExtractContent(choice.Message.Content)
+	response.Content = contentText
 	response.FinishReason = choice.FinishReason
 	if choice.Message.Role != "" {
 		response.Role = chat.Role(choice.Message.Role)
 	}
-	if reasoning := choice.Message.reasoningText(); reasoning != "" {
+	reasoning := choice.Message.reasoningText()
+	if contentReasoning != "" {
+		reasoning += contentReasoning
+	}
+	if reasoning != "" {
 		response.Parts = append(response.Parts, chat.ReasoningPart{Text: reasoning})
 	}
 	if response.Content != "" {
@@ -342,8 +348,12 @@ func (chatCompletionsAPI) parseStreamEvent(data []byte) (chat.Chunk, bool, error
 	if chunk.Role == "" {
 		chunk.Role = chat.RoleAssistant
 	}
-	chunk.Delta = choice.Delta.Content
+	contentText, contentReasoning := openaichat.ExtractContent(choice.Delta.Content)
+	chunk.Delta = contentText
 	chunk.ReasoningDelta = choice.Delta.reasoningText()
+	if contentReasoning != "" {
+		chunk.ReasoningDelta += contentReasoning
+	}
 	chunk.FinishReason = choice.FinishReason
 	chunk.Done = choice.FinishReason != ""
 	for _, toolCall := range choice.Delta.ToolCalls {
@@ -355,27 +365,4 @@ func (chatCompletionsAPI) parseStreamEvent(data []byte) (chat.Chunk, bool, error
 		chunk.ToolCallDeltas = append(chunk.ToolCallDeltas, delta)
 	}
 	return chunk, true, nil
-}
-
-func extractTextContent(value any) string {
-	switch content := value.(type) {
-	case string:
-		return content
-	case []any:
-		var output []string
-		for _, item := range content {
-			block, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			if blockType, _ := block["type"].(string); blockType == "text" {
-				if text, ok := block["text"].(string); ok {
-					output = append(output, text)
-				}
-			}
-		}
-		return strings.Join(output, "")
-	default:
-		return ""
-	}
 }
