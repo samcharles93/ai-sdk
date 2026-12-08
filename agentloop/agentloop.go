@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -216,7 +217,7 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 		return Result{}, err
 	}
 
-	system, first, err := buildMessages(ctx, cfg)
+	system, first, err := resolveInitialMessages(ctx, cfg)
 	if err != nil {
 		return Result{}, err
 	}
@@ -450,6 +451,41 @@ func spentTokens(steps []core.StepResult, compacted chat.Usage) int {
 //nolint:unused // exercised by TestBudgetAgreesWithReportedTotal
 func settleTotal(res *core.GenerateResult, compacted chat.Usage) {
 	res.TotalUsage.TotalTokens = spentTokens(res.Steps, compacted)
+}
+
+func resolveInitialMessages(ctx context.Context, cfg Config) (system, first string, err error) {
+	if cfg.Journal != nil {
+		entry, lerr := cfg.Journal.Lookup(ctx, 0)
+		if lerr != nil {
+			return "", "", fmt.Errorf("agentloop: journal lookup at position 0: %w", lerr)
+		}
+		if entry != nil && entry.Kind == EntryModel && len(entry.Request) > 0 {
+			if sys, msg, ok := initialMessagesFromRequest(entry.Request, cfg.Mission); ok {
+				return sys, msg, nil
+			}
+		}
+	}
+	return buildMessages(ctx, cfg)
+}
+
+func initialMessagesFromRequest(raw jsontext.Value, mission string) (system, first string, ok bool) {
+	var req chat.Request
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return "", "", false
+	}
+	msgs := req.Messages
+	if len(msgs) > 0 && msgs[0].Role == chat.RoleSystem {
+		system = msgs[0].Content
+		msgs = msgs[1:]
+	}
+	if len(msgs) == 0 || msgs[0].Role != chat.RoleUser {
+		return "", "", false
+	}
+	first = msgs[0].Content
+	if !strings.HasSuffix(first, "<mission>\n"+mission+"\n</mission>") {
+		return "", "", false
+	}
+	return system, first, true
 }
 
 func resolveProvider(ctx context.Context, cfg Config) (chat.Provider, string, chat.ModelInfo, error) {
