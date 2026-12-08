@@ -40,7 +40,18 @@ persistence and leases):
   `Usage` the totals. Hooks still fire for replayed calls, flagged with
   `core.Replayed(ctx)` so telemetry and cost are not double counted.
 
-`Run` without a journal behaves exactly as before.
+`Run` is the coding preset on top of `RunLoop`: it builds a `LoopConfig` from
+its `Config` (built-in tools, rendered prompts, gate, budgets) and calls
+`RunLoop`, so the two loops never drift apart. `RunLoop` itself grows no gate,
+preflight or notes; those belong to the preset.
+
+Set `Config.Journal` and `Config.RunID` to checkpoint a coding mission the same
+way `RunLoop` does. The final gate re-run after `finish(status="passed")` records
+an `EntryGate` at the next journal position, so a run killed at the gate
+resumes without re-running it against a changed working tree. Gate cycles the
+model triggers through `check` replay as ordinary tool entries. Replayed tool
+entries rebuild the preset's finish and change tracking; gate and loop-breaker
+state are per attempt. `Run` without a journal behaves exactly as before.
 
 ## Observe and intercept
 

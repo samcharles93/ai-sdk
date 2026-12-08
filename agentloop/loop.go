@@ -74,6 +74,11 @@ type LoopConfig struct {
 	// calling the model again.
 	Compact CompactionConfig
 
+	// compactModelInfo, when set by the coding preset, overrides ModelInfo
+	// for the summarisation call only (a compaction override model resolved
+	// through the runtime). Nil uses ModelInfo.
+	compactModelInfo *chat.ModelInfo
+
 	// StopWhen, when non-nil, is evaluated between steps with all steps so
 	// far, including replayed ones.
 	StopWhen core.StopCondition
@@ -107,6 +112,11 @@ type LoopResult struct {
 	// ReplayedEntries counts how many journal entries this run replayed
 	// instead of making a live call.
 	ReplayedEntries int `json:"replayed_entries"`
+	// NextPosition is the journal position the next call would take. A
+	// preset layer layered on RunLoop (like Run's final gate) records its
+	// own entries there, so a resumed run can look them up instead of
+	// repeating them.
+	NextPosition int64 `json:"next_position"`
 }
 
 // RunLoop drives a tool-using agent loop in which every model call and tool
@@ -183,6 +193,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig) (LoopResult, error) {
 			Usage:           st.spent,
 			FinishReason:    lastReason,
 			ReplayedEntries: st.replayed,
+			NextPosition:    st.next,
 		}
 		for _, s := range steps {
 			res.ToolCalls = append(res.ToolCalls, s.ToolCalls...)
@@ -709,6 +720,9 @@ func drainStream(ctx context.Context, provider chat.Provider, req chat.Request) 
 func compactorForLoop(cfg LoopConfig, provider chat.Provider, model string, info chat.ModelInfo, tools core.ToolSet, log *slog.Logger) *compactor {
 	if !cfg.Compact.Enabled {
 		return nil
+	}
+	if cfg.compactModelInfo != nil {
+		info = *cfg.compactModelInfo
 	}
 	return &compactor{
 		provider:  provider,

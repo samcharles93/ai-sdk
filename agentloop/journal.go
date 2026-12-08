@@ -25,6 +25,13 @@ const (
 	// EntryCompact is one history-compaction call: the summary that
 	// replaced the older turns.
 	EntryCompact EntryKind = "compact"
+	// EntryGate is one quality-gate execution by the coding preset (Run):
+	// the final gate re-run after a finish call. Gate cycles the model
+	// triggers through the check tool replay as ordinary tool entries, so
+	// they never re-run either; this kind covers the host-side gate, which
+	// has no tool position of its own. Output and Error carry the gate's
+	// verdict.
+	EntryGate EntryKind = "gate"
 )
 
 // Typed errors a checkpointed run can stop with. Callers use errors.Is.

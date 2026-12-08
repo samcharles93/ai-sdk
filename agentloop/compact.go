@@ -143,34 +143,6 @@ type compactor struct {
 	modelHooks []core.ModelHook
 }
 
-// compactorFor returns an OnStep hook for cfg, or nil when compaction is
-// disabled. A nil hook avoids the per-step overhead when unused. info is the
-// run model's request-shaping flags; when an override model is configured its
-// own flags are resolved instead so a reasoning summariser gets the right
-// parameter name.
-func compactorFor(cfg Config, provider chat.Provider, model string, info chat.ModelInfo, tools core.ToolSet, log *slog.Logger) *compactor {
-	if !cfg.Compact.Enabled {
-		return nil
-	}
-	c := &compactor{
-		provider:   provider,
-		model:      model,
-		modelInfo:  info,
-		tools:      tools,
-		cfg:        cfg.Compact.normalised(),
-		log:        log,
-		modelHooks: cfg.ModelHooks,
-	}
-	if override := c.cfg.Model; override != "" && override != model && cfg.Runtime != nil && cfg.ModelRef != "" {
-		if ref, err := cfg.Runtime.ParseModelRef(cfg.ModelRef); err == nil {
-			if overrideInfo, err := cfg.Runtime.ChatModelInfo(ref.ProviderID + "/" + override); err == nil {
-				c.modelInfo = overrideInfo
-			}
-		}
-	}
-	return c
-}
-
 func (c *compactor) outputReserve() int {
 	if c == nil || c.cfg.ContextWindow <= 0 {
 		return 0

@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"sync"
 	"time"
 
@@ -166,12 +165,17 @@ type Config struct {
 	ProtectPaths func(path string) bool
 	// Extra tools are merged into the toolset after the built-ins and
 	// wrapped with them; an Extra named write or edit replaces the built-in
-	// but is still tracked. An Extra runs exclusively unless it declares
-	// its own Concurrency.
+	// but is still tracked.
 	Extra core.ToolSet
-	// MaxParallelToolCalls bounds how many of one step's tool calls run at
-	// once. One or less runs them in order.
-	MaxParallelToolCalls int
+
+	// Journal, when non-nil, checkpoints the run through the same machinery
+	// as RunLoop: every model call, tool call and compaction takes a stable
+	// position, and the final gate records an EntryGate at the next one, so
+	// a run killed at the gate resumes without re-running it against a
+	// changed working tree. RunID names the run inside tool idempotency
+	// keys and is required when Journal is set.
+	Journal Journal
+	RunID   string
 
 	// ToolHooks intercept all tools, including built-ins and completion recovery.
 	// Internal guards validate the resulting call after caller Before hooks.
@@ -182,10 +186,12 @@ type Config struct {
 	Logger *slog.Logger
 }
 
-// Run executes the mission to completion and reports what happened. The
-// returned error reports provider/configuration failures, including context
-// that cannot fit the configured window; mission-level failures are expressed in
-// Result.Status.
+// Run executes the mission to completion and reports what happened. It is a
+// preset on [RunLoop]: the coding toolset, prompts, gate and completion
+// recovery layer on the general loop, which supplies the step mechanics and,
+// when cfg.Journal is set, checkpointing. The returned error reports
+// provider/configuration failures, including context that cannot fit the
+// configured window; mission-level failures are expressed in Result.Status.
 func Run(ctx context.Context, cfg Config) (Result, error) {
 	log := cfg.Logger
 	if log == nil {
@@ -220,29 +226,6 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 		maxSteps = 40
 	}
 
-	recoveryMessages := baseMessages(system, first)
-	compact := compactorFor(cfg, provider, model, modelInfo, tools, log)
-	onStep := func(ctx context.Context, messages []chat.Message) ([]chat.Message, error) {
-		next := messages
-		if compact != nil {
-			var err error
-			next, err = compact.onStep(ctx, messages)
-			if err != nil {
-				return nil, err
-			}
-			if next == nil {
-				next = messages
-			}
-		}
-		recoveryMessages = append(recoveryMessages[:0], next...)
-		return next, nil
-	}
-
-	initialMessages, err := onStep(ctx, baseMessages(system, first))
-	if err != nil {
-		return classify(ctx, cfg, state, core.GenerateResult{}, err, maxSteps), err
-	}
-
 	toolHooks := append([]core.ToolHook(nil), cfg.ToolHooks...)
 	toolHooks = append(toolHooks, core.ToolHookFuncs(func(_ context.Context, _ *core.ToolCall) (*core.Skip, error) {
 		if state.stopRequested(nil) {
@@ -254,38 +237,39 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 		toolHooks = append(toolHooks, ProtectPathsHook(cfg.WorkDir, cfg.ProtectPaths))
 	}
 
-	res, genErr := core.GenerateText(ctx, provider, core.GenerateOptions{
-		Model:     model,
-		ModelInfo: modelInfo,
-		Messages:  initialMessages,
-		Tools:     tools,
-		MaxSteps:  maxSteps,
-
-		MaxParallelToolCalls: cfg.MaxParallelToolCalls,
-		StopWhen: core.AnyCondition(
-			core.StepCountIs(maxSteps),
-			budgetIs(cfg.Budget.MaxTokens, compact),
-			state.stopRequested,
-		),
-		OnStep:     onStep,
-		ToolHooks:  toolHooks,
-		ModelHooks: cfg.ModelHooks,
-	})
-	var compacted chat.Usage
-	if compact != nil {
-		compacted = compact.usage
-		res.TotalUsage = addUsage(res.TotalUsage, compacted)
+	journal := cfg.Journal
+	if journal != nil {
+		// Replayed tool entries never run the tool closures, so the preset
+		// rebuilds its own state (finish, changes) from them as they replay.
+		journal = stateJournal{Journal: journal, state: state}
 	}
-	settleTotal(&res, compacted)
-	if shouldForceFinish(cfg, state, res, genErr, maxSteps) {
-		recovery, err := forceFinish(ctx, provider, model, modelInfo, system, first, recoveryMessages, res, tools, toolHooks, cfg.ModelHooks, compact)
-		res = combineResults(res, recovery)
-		settleTotal(&res, compacted)
+
+	loopRes, genErr := RunLoop(ctx, LoopConfig{
+		Provider:         provider,
+		Model:            model,
+		ModelInfo:        modelInfo,
+		System:           system,
+		Prompt:           first,
+		Tools:            tools,
+		Budget:           Budget{MaxSteps: maxSteps, MaxTokens: cfg.Budget.MaxTokens, WallClock: cfg.Budget.WallClock},
+		Journal:          journal,
+		RunID:            cfg.RunID,
+		Compact:          cfg.Compact,
+		compactModelInfo: compactModelInfoFor(cfg, model),
+		StopWhen:         state.stopRequested,
+		ToolHooks:        toolHooks,
+		ModelHooks:       cfg.ModelHooks,
+		Logger:           log,
+	})
+
+	if shouldForceFinish(cfg, state, loopRes, genErr, maxSteps) {
+		recovery, err := forceFinish(ctx, provider, model, modelInfo, loopRes.Messages, tools, toolHooks, cfg.ModelHooks, cfg.Compact)
+		loopRes = combineLoopResult(loopRes, recovery)
 		if err != nil {
 			genErr = err
 		}
 	}
-	for i, step := range res.Steps {
+	for i, step := range loopRes.Steps {
 		log.Info(
 			"agentloop step usage",
 			"iteration", i+1,
@@ -297,7 +281,7 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 		)
 	}
 
-	result := classify(ctx, cfg, state, res, genErr, maxSteps)
+	result, clsErr := classify(ctx, cfg, state, loopRes, genErr, maxSteps)
 	log.Info(
 		"agentloop run finished",
 		"status", result.Status,
@@ -309,39 +293,33 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 	if genErr != nil && ctx.Err() == nil {
 		return result, genErr
 	}
+	if clsErr != nil {
+		return result, clsErr
+	}
 	return result, nil
 }
 
-func baseMessages(system, first string) []chat.Message {
-	messages := make([]chat.Message, 0, 2)
-	if system != "" {
-		messages = append(messages, chat.Message{Role: chat.RoleSystem, Content: system})
-	}
-	return append(messages, chat.Message{Role: chat.RoleUser, Content: first})
-}
-
-func shouldForceFinish(cfg Config, state *runState, res core.GenerateResult, genErr error, maxSteps int) bool {
+func shouldForceFinish(cfg Config, state *runState, res LoopResult, genErr error, maxSteps int) bool {
 	return cfg.Completion == CompletionForceFinish &&
 		genErr == nil &&
 		!state.stopRequested(nil) &&
 		res.FinishReason == core.FinishReasonStop &&
 		len(res.Steps) < maxSteps &&
-		(cfg.Budget.MaxTokens <= 0 || res.TotalUsage.TotalTokens < cfg.Budget.MaxTokens)
+		(cfg.Budget.MaxTokens <= 0 || res.Usage.TotalTokens < cfg.Budget.MaxTokens)
 }
 
-func forceFinish(ctx context.Context, provider chat.Provider, model string, info chat.ModelInfo, system, first string, messages []chat.Message, previous core.GenerateResult, tools core.ToolSet, toolHooks []core.ToolHook, modelHooks []core.ModelHook, compact *compactor) (core.GenerateResult, error) {
-	if len(messages) == 0 {
-		messages = baseMessages(system, first)
-	}
-	if len(previous.Steps) > 0 {
-		last := previous.Steps[len(previous.Steps)-1]
-		messages = append(messages, chat.Message{Role: chat.RoleAssistant, Content: last.Text, Parts: last.Parts})
-	}
+// forceFinish makes one final, single-step call that requires the finish
+// tool. messages is the loop's full transcript, which already ends with the
+// unfinished assistant turn. The recovery call is a preset-layer concern and
+// is not journalled: it has no side effects until the finish tool runs, and a
+// resumed run replays the loop first and simply makes the call again.
+func forceFinish(ctx context.Context, provider chat.Provider, model string, info chat.ModelInfo, messages []chat.Message, tools core.ToolSet, toolHooks []core.ToolHook, modelHooks []core.ModelHook, compactCfg CompactionConfig) (core.GenerateResult, error) {
 	messages = append(messages, chat.Message{
 		Role:    chat.RoleUser,
 		Content: "Your previous response ended without completing this run. Call the finish tool now with the correct status and a concise, verified summary. Do not reply with text instead of calling finish.",
 	})
-	if err := compact.checkSize(messages); err != nil {
+	c := &compactor{cfg: compactCfg.normalised(), tools: tools}
+	if err := c.checkSize(messages); err != nil {
 		return core.GenerateResult{}, err
 	}
 	return core.GenerateText(ctx, provider, core.GenerateOptions{
@@ -356,20 +334,23 @@ func forceFinish(ctx context.Context, provider chat.Provider, model string, info
 	})
 }
 
-func combineResults(first, second core.GenerateResult) core.GenerateResult {
-	if len(second.Steps) == 0 {
-		return first
+// combineLoopResult folds a forced-completion recovery into the loop result:
+// steps, tool calls and usage append, the finish reason becomes the
+// recovery's.
+func combineLoopResult(loop LoopResult, rec core.GenerateResult) LoopResult {
+	if len(rec.Steps) == 0 {
+		return loop
 	}
-	first.Steps = append(first.Steps, second.Steps...)
-	first.ToolCalls = append(first.ToolCalls, second.ToolCalls...)
-	first.ToolResults = append(first.ToolResults, second.ToolResults...)
-	first.Warnings = append(first.Warnings, second.Warnings...)
-	first.TotalUsage = addUsage(first.TotalUsage, second.TotalUsage)
-	first.FinishReason = second.FinishReason
-	first.Text = second.Text
-	first.Parts = second.Parts
-	first.Reasoning = second.Reasoning
-	return first
+	loop.Steps = append(loop.Steps, rec.Steps...)
+	for _, s := range rec.Steps {
+		loop.ToolCalls = append(loop.ToolCalls, s.ToolCalls...)
+		loop.ToolResults = append(loop.ToolResults, s.ToolResults...)
+	}
+	recoveryUsage := rec.TotalUsage
+	recoveryUsage.TotalTokens = effectiveTotal(recoveryUsage)
+	loop.Usage = addUsage(loop.Usage, recoveryUsage)
+	loop.FinishReason = rec.FinishReason
+	return loop
 }
 
 func addUsage(a, b chat.Usage) chat.Usage {
@@ -464,6 +445,9 @@ func spentTokens(steps []core.StepResult, compacted chat.Usage) int {
 
 // settleTotal writes the run's spent total into res.TotalUsage so the stop
 // condition, force-finish check and classification all read the same number.
+// RunLoop settles usage itself; this remains for the budget-agreement test.
+//
+//nolint:unused // exercised by TestBudgetAgreesWithReportedTotal
 func settleTotal(res *core.GenerateResult, compacted chat.Usage) {
 	res.TotalUsage.TotalTokens = spentTokens(res.Steps, compacted)
 }
@@ -505,7 +489,6 @@ func buildToolSet(cfg Config, state *runState, log *slog.Logger) (core.ToolSet, 
 	}
 
 	// Extra tools join before wrapping so replacements are tracked too.
-	declareConcurrency(set, cfg.WorkDir)
 	for name, tool := range cfg.Extra {
 		set[name] = tool
 	}
@@ -522,34 +505,6 @@ func buildToolSet(cfg Config, state *runState, log *slog.Logger) (core.ToolSet, 
 	// Path protection is a [core.ToolHook] instead; see ProtectPathsHook.
 	set = changeTrackedToolSet(set, state)
 	return loopBrokenToolSet(set, &state.loop), nil
-}
-
-// declareConcurrency marks which built-ins may overlap in a parallel step:
-// searches run alongside anything, and file reads and writes are ordered per
-// path. Shell and every other built-in stay exclusive.
-func declareConcurrency(set core.ToolSet, workdir string) {
-	byPath := func(input string) core.Concurrency {
-		path := pathFromArgs(input)
-		if path == "" {
-			return core.Concurrency{}
-		}
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(workdir, path)
-		}
-		return core.Concurrency{Parallel: true, Key: filepath.Clean(path)}
-	}
-	for name, tool := range set {
-		declared := *tool
-		switch name {
-		case "grep", "find":
-			declared.Concurrency = core.RunParallel
-		case "read", "write", "edit":
-			declared.Concurrency = byPath
-		default:
-			continue
-		}
-		set[name] = &declared
-	}
 }
 
 // readOnlyTools are the built-ins available to ReadOnly (planner) runs.
@@ -624,13 +579,16 @@ func writeNoteTool(notes NotesStore) *core.Tool {
 		})
 }
 
-// classify turns the raw generation outcome plus run state into a Result.
-func classify(ctx context.Context, cfg Config, state *runState, res core.GenerateResult, genErr error, maxSteps int) Result {
+// classify turns the loop outcome plus run state into a Result. The returned
+// error is non-nil only for journal failures at the final gate position
+// (divergence or a rejected record), which are infrastructure faults like
+// the loop's own.
+func classify(ctx context.Context, cfg Config, state *runState, res LoopResult, genErr error, maxSteps int) (Result, error) {
 	r := Result{
 		Changes:    state.changes,
 		Iterations: len(res.Steps),
-		TokensUsed: res.TotalUsage.TotalTokens,
-		Usage:      res.TotalUsage,
+		TokensUsed: res.Usage.TotalTokens,
+		Usage:      res.Usage,
 		Summary:    state.finishSummary,
 	}
 
@@ -638,6 +596,10 @@ func classify(ctx context.Context, cfg Config, state *runState, res core.Generat
 	case genErr != nil && errors.Is(ctx.Err(), context.DeadlineExceeded):
 		r.Status, r.StopReason = StatusParked, StopTimedOut
 	case genErr != nil && errors.Is(ctx.Err(), context.Canceled):
+		r.Status, r.StopReason = StatusParked, StopCanceled
+	case res.StopReason == StopTimedOut:
+		r.Status, r.StopReason = StatusParked, StopTimedOut
+	case res.StopReason == StopCanceled:
 		r.Status, r.StopReason = StatusParked, StopCanceled
 	case errors.Is(genErr, ErrContextLimit):
 		r.Status, r.StopReason = StatusParked, StopContextLimit
@@ -654,20 +616,27 @@ func classify(ctx context.Context, cfg Config, state *runState, res core.Generat
 	case state.finishCalled && state.finishStatus == "blocked":
 		r.Status, r.StopReason = StatusParked, StopModelBlocked
 	case state.finishCalled:
-		// The model claims success; the gate is the authority. Re-run it
-		// once, including shell and custom-tool changes.
+		// The model claims success; the gate is the authority. Run it
+		// once more, including shell and custom-tool changes, journalled
+		// as an EntryGate so a resume does not repeat it.
 		if len(cfg.Gate.Commands) > 0 {
-			if out, err := runGate(ctx, cfg.Gate.Commands, cfg.WorkDir); err != nil {
+			out, err := runFinalGate(ctx, cfg, res.NextPosition)
+			if err != nil {
+				var div *DivergenceError
+				var rej *JournalRejectedError
+				if errors.As(err, &div) || errors.As(err, &rej) {
+					return r, err
+				}
 				r.Status, r.StopReason = StatusParked, StopGateFailedFinal
 				r.Detail = out
-				return r
+				return r, nil
 			}
 		}
 		r.Status, r.StopReason = StatusPassed, StopFinished
 	case len(res.Steps) >= maxSteps ||
-		(cfg.Budget.MaxTokens > 0 && res.TotalUsage.TotalTokens >= cfg.Budget.MaxTokens):
+		(cfg.Budget.MaxTokens > 0 && res.Usage.TotalTokens >= cfg.Budget.MaxTokens):
 		r.Status, r.StopReason = StatusParked, StopBudgetExhausted
-		r.Detail = fmt.Sprintf("stopped after %d/%d steps, %d tokens", len(res.Steps), maxSteps, res.TotalUsage.TotalTokens)
+		r.Detail = fmt.Sprintf("stopped after %d/%d steps, %d tokens", len(res.Steps), maxSteps, res.Usage.TotalTokens)
 	case len(state.changes) == 0:
 		r.Status, r.StopReason = StatusIdle, StopIdle
 		r.Detail = lastText(res)
@@ -676,19 +645,81 @@ func classify(ctx context.Context, cfg Config, state *runState, res core.Generat
 		r.Status, r.StopReason = StatusParked, StopEndedWithoutFinish
 		r.Detail = lastText(res)
 	}
-	return r
+	return r, nil
 }
 
-func lastText(res core.GenerateResult) string {
-	if res.Text != "" {
-		return res.Text
-	}
+func lastText(res LoopResult) string {
 	for i := len(res.Steps) - 1; i >= 0; i-- {
 		if res.Steps[i].Text != "" {
 			return res.Steps[i].Text
 		}
 	}
 	return ""
+}
+
+// stateJournal wraps the caller's journal so replayed tool entries also
+// rebuild the preset's run state: a replayed call never runs the tool
+// closure, but finish and change tracking must survive a resume.
+type stateJournal struct {
+	Journal
+	state *runState
+}
+
+func (j stateJournal) Lookup(ctx context.Context, pos int64) (*Entry, error) {
+	entry, err := j.Journal.Lookup(ctx, pos)
+	if err != nil || entry == nil || entry.Kind != EntryTool {
+		return entry, err
+	}
+	j.state.replayTool(entry)
+	return entry, nil
+}
+
+// replayTool folds one replayed tool entry into the run state, mirroring
+// what the live tool closure did.
+func (s *runState) replayTool(e *Entry) {
+	switch e.ToolName {
+	case "finish":
+		if e.Error != "" {
+			return
+		}
+		var args struct {
+			Status  string `json:"status"`
+			Summary string `json:"summary"`
+		}
+		if json.Unmarshal([]byte(e.Input), &args) != nil {
+			return
+		}
+		if (args.Status == "passed" || args.Status == "blocked") && args.Summary != "" {
+			s.finishCalled = true
+			s.finishStatus = args.Status
+			s.finishSummary = args.Summary
+		}
+	case "write", "edit":
+		if e.Error == "" {
+			if path := pathFromArgs(e.Input); path != "" {
+				s.recordChange(path)
+			}
+		}
+	}
+}
+
+// compactModelInfoFor resolves the request-shaping flags for a compaction
+// override model through the runtime, so a reasoning summariser gets the
+// right parameter name. Nil when there is no override to resolve.
+func compactModelInfoFor(cfg Config, model string) *chat.ModelInfo {
+	override := cfg.Compact.Model
+	if !cfg.Compact.Enabled || override == "" || override == model || cfg.Runtime == nil || cfg.ModelRef == "" {
+		return nil
+	}
+	ref, err := cfg.Runtime.ParseModelRef(cfg.ModelRef)
+	if err != nil {
+		return nil
+	}
+	info, err := cfg.Runtime.ChatModelInfo(ref.ProviderID + "/" + override)
+	if err != nil {
+		return nil
+	}
+	return &info
 }
 
 // FileNotesStore is a NotesStore backed by a single file (eval_loop's

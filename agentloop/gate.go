@@ -2,6 +2,8 @@ package agentloop
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -176,6 +178,54 @@ func runGate(ctx context.Context, cmds []GateCommand, workdir string) (string, e
 func exited(err error) bool {
 	var exitErr *exec.ExitError
 	return errors.As(err, &exitErr)
+}
+
+// digestGate hashes the gate command list, so a replayed gate entry can be
+// checked against the gate the run is configured with.
+func digestGate(cfg GateConfig) string {
+	b, err := json.Marshal(cfg.Commands, json.Deterministic(true))
+	if err != nil {
+		b = []byte(fmt.Sprintf("%v", cfg.Commands))
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// runFinalGate runs the quality gate once more after a finish call, at the
+// journal position pos. When cfg.Journal is set the outcome is recorded as
+// an EntryGate and replayed on resume, so a run killed at the gate does not
+// re-run it against a working tree that has since changed. Output is the
+// gate's violation text; err is non-nil when the gate failed.
+func runFinalGate(ctx context.Context, cfg Config, pos int64) (string, error) {
+	if cfg.Journal == nil {
+		return runGate(ctx, cfg.Gate.Commands, cfg.WorkDir)
+	}
+	digest := digestGate(cfg.Gate)
+	entry, err := cfg.Journal.Lookup(ctx, pos)
+	if err != nil {
+		return "", fmt.Errorf("agentloop: journal lookup at position %d: %w", pos, err)
+	}
+	if entry != nil {
+		if entry.Kind != EntryGate || entry.Digest != digest {
+			return "", &DivergenceError{
+				Position: pos, Held: entry.Kind, HeldDigest: entry.Digest,
+				Want: EntryGate, WantDigest: digest,
+			}
+		}
+		if entry.Error != "" {
+			return entry.Output, errors.New(entry.Error)
+		}
+		return entry.Output, nil
+	}
+	out, err := runGate(ctx, cfg.Gate.Commands, cfg.WorkDir)
+	rec := Entry{Position: pos, Kind: EntryGate, Digest: digest, Output: out}
+	if err != nil {
+		rec.Error = err.Error()
+	}
+	if rerr := cfg.Journal.Record(ctx, rec); rerr != nil {
+		return out, &JournalRejectedError{Position: pos, Err: rerr}
+	}
+	return out, err
 }
 
 func truncateOutput(out []byte) string {
