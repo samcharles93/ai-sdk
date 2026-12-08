@@ -67,8 +67,7 @@ func TestParseSourceOptionsNotOnFirstLine(t *testing.T) {
 			if err == nil {
 				t.Fatalf("want an error for %q", script)
 			}
-			var srcErr *SourceError
-			if !errors.As(err, &srcErr) {
+			if _, ok := errors.AsType[*SourceError](err); !ok {
 				t.Fatalf("want a SourceError, got %T: %v", err, err)
 			}
 			if !strings.Contains(err.Error(), "first line") {

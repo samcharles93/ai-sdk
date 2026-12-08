@@ -747,7 +747,7 @@ func normalizeText(s string) string {
 // bigrams so space-less scripts still match.
 func queryWords(query string) []string {
 	var words []string
-	for _, field := range strings.Fields(normalizeText(query)) {
+	for field := range strings.FieldsSeq(normalizeText(query)) {
 		runes := []rune(field)
 		i := 0
 		for i < len(runes) {
@@ -759,7 +759,7 @@ func queryWords(query string) []string {
 				run := runes[start:i]
 				words = append(words, string(run))
 				// Unigrams and bigrams, so space-less CJK queries still match.
-				for j := 0; j < len(run); j++ {
+				for j := range run {
 					words = append(words, string(run[j]))
 					if j+1 < len(run) {
 						words = append(words, string(run[j:j+2]))

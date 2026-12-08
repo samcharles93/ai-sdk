@@ -50,11 +50,11 @@ func TestTruncateToTokensDroppedCount(t *testing.T) {
 	if _, err := fmt.Sscanf(out[i:], "[... %d characters omitted", &dropped); err != nil {
 		t.Fatalf("cannot parse marker: %v", err)
 	}
-	end := strings.Index(out, "...]\n\n")
-	if end < 0 {
+	_, after, ok := strings.Cut(out, "...]\n\n")
+	if !ok {
 		t.Fatalf("no marker end in %q", out)
 	}
-	kept := utf8.RuneCountInString(out[:i-2]) + utf8.RuneCountInString(out[end+6:])
+	kept := utf8.RuneCountInString(out[:i-2]) + utf8.RuneCountInString(after)
 	if total := utf8.RuneCountInString(text); dropped != total-kept {
 		t.Fatalf("marker reports %d dropped, but %d runes were actually removed (total %d, kept %d)", dropped, total-kept, total, kept)
 	}

@@ -505,3 +505,81 @@ func TestThrownNonErrorRendersValue(t *testing.T) {
 		t.Fatalf("thrown non-Error should print its own form, got %q", res.Error.Message)
 	}
 }
+
+// TestCallIndexDeterministicOrder guards that ToolSpec.Execute receives the
+// deterministic JS call-start index on ctx even under concurrent Promise.all
+// with reversed completion delays, and that CallIndex returns (0, false) on
+// contexts outside a tool call.
+func TestCallIndexDeterministicOrder(t *testing.T) {
+	if idx, ok := CallIndex(context.Background()); ok || idx != 0 {
+		t.Fatalf("CallIndex(Background) = (%d, %v), want (0, false)", idx, ok)
+	}
+
+	type fetchArgs struct {
+		ID      string `json:"id"`
+		DelayMS int    `json:"delayMs"`
+	}
+	fetchTool := ToolSpec{
+		Name: "fetch",
+		Execute: func(ctx context.Context, raw json.RawMessage) (any, error) {
+			var a fetchArgs
+			if err := json.Unmarshal(raw, &a); err != nil {
+				return nil, err
+			}
+			if a.DelayMS > 0 {
+				select {
+				case <-time.After(time.Duration(a.DelayMS) * time.Millisecond):
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			idx, ok := CallIndex(ctx)
+			return map[string]any{"id": a.ID, "idx": idx, "ok": ok}, nil
+		},
+	}
+
+	script := `return await Promise.all([
+		tools.fetch({id: "a", delayMs: 60}),
+		tools.fetch({id: "b", delayMs: 40}),
+		tools.fetch({id: "c", delayMs: 20}),
+		tools.fetch({id: "d", delayMs: 0}),
+	]);`
+
+	engines := map[string]Engine{
+		"quickjs": newDefaultEngine(),
+		"goja":    GojaEngine,
+	}
+	for name, engine := range engines {
+		t.Run(name, func(t *testing.T) {
+			s := NewWithEngine([]ToolSpec{fetchTool}, Config{MaxConcurrency: 4}, engine)
+			res, err := s.Execute(context.Background(), script, ExecOptions{})
+			if err != nil {
+				t.Fatalf("transport error: %v", err)
+			}
+			if !res.OK {
+				t.Fatalf("script failed: %v", res.Error)
+			}
+			raw, err := json.Marshal(res.Value)
+			if err != nil {
+				t.Fatalf("marshal result: %v", err)
+			}
+			var got []struct {
+				ID  string `json:"id"`
+				Idx int    `json:"idx"`
+				OK  bool   `json:"ok"`
+			}
+			if err := json.Unmarshal(raw, &got); err != nil {
+				t.Fatalf("unmarshal result %s: %v", raw, err)
+			}
+			wantIDs := []string{"a", "b", "c", "d"}
+			if len(got) != len(wantIDs) {
+				t.Fatalf("got %d results, want %d: %s", len(got), len(wantIDs), raw)
+			}
+			for i, item := range got {
+				if !item.OK || item.ID != wantIDs[i] || item.Idx != i {
+					t.Errorf("result[%d] = %+v, want {ID:%q Idx:%d OK:true}", i, item, wantIDs[i], i)
+				}
+			}
+		})
+	}
+}

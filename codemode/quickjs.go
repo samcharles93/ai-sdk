@@ -31,34 +31,39 @@ const qjsMaxStackSize = 512 * 1024
 // InternalError: out of memory, catchable by the script.
 type quickjsEngine struct{}
 
-// qjsShared caches the compiled wasm module and its wazero runtime for the
-// process. Compiling 637 KB of wasm per sandbox made every execution pay
-// ~200 ms; the compiled module is immutable after first use.
-var qjsShared struct {
-	once sync.Once
-	rt   wazero.Runtime
-	mod  wazero.CompiledModule
-	err  error
+// qjsCache holds the process-wide wazero compilation cache warmed once with
+// quickjs.wasm. Compiling 637 KB of wasm per execution costs ~200 ms, while
+// sharing a single wazero.Runtime collides on the per-execution "env" host
+// module; sharing only the compilation cache keeps each execution isolated
+// without recompiling the module.
+var qjsCache struct {
+	once  sync.Once
+	cache wazero.CompilationCache
+	err   error
 }
 
-func (e *quickjsEngine) compiled(ctx context.Context) (wazero.CompiledModule, error) {
-	qjsShared.once.Do(func() {
-		qjsShared.rt = wazero.NewRuntime(ctx)
-		qjsShared.mod, qjsShared.err = qjsShared.rt.CompileModule(ctx, quickjsWasm)
-		if qjsShared.err == nil {
-			// WASI can only be instantiated once per runtime.
-			_, qjsShared.err = wasi_snapshot_preview1.Instantiate(ctx, qjsShared.rt)
+func (e *quickjsEngine) compilationCache() (wazero.CompilationCache, error) {
+	qjsCache.once.Do(func() {
+		cache := wazero.NewCompilationCache()
+		ctx := context.Background()
+		rt := wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfig().WithCompilationCache(cache))
+		_, err := rt.CompileModule(ctx, quickjsWasm)
+		_ = rt.Close(ctx)
+		if err != nil {
+			_ = cache.Close(ctx)
+			qjsCache.err = err
+			return
 		}
+		qjsCache.cache = cache
 	})
-	return qjsShared.mod, qjsShared.err
+	return qjsCache.cache, qjsCache.err
 }
-
-func (e *quickjsEngine) runtime() wazero.Runtime { return qjsShared.rt }
 
 func (e *quickjsEngine) execute(ctx context.Context, s *Sandbox, src Source, opts ExecOptions) Result {
 	started := time.Now()
-	mod, err := e.compiled(ctx)
+	cache, err := e.compilationCache()
 	if err != nil {
+		s.release()
 		return Result{Duration: time.Since(started), Error: &ScriptError{Kind: ErrorKindSandbox, Message: "codemode: compile quickjs.wasm: " + err.Error()}}
 	}
 	r := newQjsRun(s, src, opts)
@@ -66,22 +71,34 @@ func (e *quickjsEngine) execute(ctx context.Context, s *Sandbox, src Source, opt
 	if d, ok := ctx.Deadline(); ok {
 		r.deadline = d
 	}
-	vm, err := e.boot(ctx, mod, r)
+	vm, err := e.boot(ctx, cache, r)
 	if err != nil {
+		s.release()
 		return Result{Duration: time.Since(started), Error: &ScriptError{Kind: ErrorKindSandbox, Message: err.Error()}}
 	}
-	defer vm.close()
 	r.vm = vm
 
-	// The admission slot frees when this execution and every tool worker have
-	// actually exited, not when Execute returns.
-	exited := make(chan struct{})
-	go func() {
-		<-exited
-		r.toolWG.Wait()
-		s.release()
+	// The admission slot frees only after the VM has closed and every tool
+	// worker has exited. Registered before vm.close() so LIFO order closes the
+	// runtime first.
+	defer func() {
+		close(r.closed)
+		switch {
+		case r.toolsExited:
+			s.release()
+		case r.toolsDone != nil:
+			go func() {
+				<-r.toolsDone
+				s.release()
+			}()
+		default:
+			go func() {
+				r.toolWG.Wait()
+				s.release()
+			}()
+		}
 	}()
-	defer close(exited)
+	defer vm.close()
 
 	for _, name := range []string{
 		"__cm_text", "__cm_console", "__cm_store_set", "__cm_store_del", "__cm_store_get",
@@ -109,30 +126,37 @@ func (e *quickjsEngine) execute(ctx context.Context, s *Sandbox, src Source, opt
 		if r.isDone() {
 			return r.finish(ctx, started, nil)
 		}
+		if ctx.Err() != nil {
+			return r.abort(ctx, started)
+		}
 		select {
 		case c := <-r.completions:
 			vm.settle(r, c)
 		case <-ctx.Done():
-			// Give wedged tool workers the join grace, then count the ones
-			// still running as leaked; their admission slot is held until
-			// they actually exit.
-			timer := time.NewTimer(s.cfg.JoinGrace)
-			defer timer.Stop()
-		drain:
-			for len(r.pending) > 0 {
-				select {
-				case c := <-r.completions:
-					vm.settle(r, c)
-				case <-timer.C:
-					break drain
-				}
-			}
-			if n := len(r.pending); n > 0 {
-				s.leaked.Add(int64(n))
-			}
-			return r.finish(ctx, started, qjsAbortError(ctx))
+			return r.abort(ctx, started)
 		}
 	}
+}
+
+// abort waits up to JoinGrace for in-flight tool workers to exit after
+// cancellation, counting the execution as leaked only if a worker outlives the
+// grace period.
+func (r *qjsRun) abort(ctx context.Context, started time.Time) Result {
+	toolsDone := make(chan struct{})
+	r.toolsDone = toolsDone
+	go func() {
+		r.toolWG.Wait()
+		close(toolsDone)
+	}()
+	timer := time.NewTimer(r.sandbox.cfg.JoinGrace)
+	defer timer.Stop()
+	select {
+	case <-toolsDone:
+		r.toolsExited = true
+	case <-timer.C:
+		r.sandbox.leaked.Add(1)
+	}
+	return r.finish(ctx, started, qjsAbortError(ctx))
 }
 
 // qjsAbortError classifies a context end as timeout or cancellation.
@@ -143,14 +167,21 @@ func qjsAbortError(ctx context.Context) *ScriptError {
 	return &ScriptError{Kind: ErrorKindAborted, Message: "script was cancelled"}
 }
 
-// qjsVM is one instantiated quickjs.wasm module.
+// qjsVM is one isolated wazero runtime with an instantiated quickjs.wasm module.
 type qjsVM struct {
+	rt   wazero.Runtime
 	inst api.Module
 	mem  api.Memory
 	f    map[string]api.Function
 }
 
-func (e *quickjsEngine) boot(ctx context.Context, mod wazero.CompiledModule, r *qjsRun) (*qjsVM, error) {
+func (e *quickjsEngine) boot(ctx context.Context, cache wazero.CompilationCache, r *qjsRun) (*qjsVM, error) {
+	rt := wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfig().WithCompilationCache(cache))
+	cleanup := func() { _ = rt.Close(context.Background()) }
+	if _, err := wasi_snapshot_preview1.Instantiate(ctx, rt); err != nil {
+		cleanup()
+		return nil, fmt.Errorf("codemode: instantiate wasi: %w", err)
+	}
 	i32 := api.ValueTypeI32
 	// The six env.* imports the wasm declares. Only host_call and
 	// host_interrupt do real work; the rest are stubs for features the sandbox
@@ -174,23 +205,23 @@ func (e *quickjsEngine) boot(ctx context.Context, mod wazero.CompiledModule, r *
 		}
 		stack[0] = 0
 	})
-	env, err := qjsShared.rt.NewHostModuleBuilder("env").
+	if _, err := rt.NewHostModuleBuilder("env").
 		NewFunctionBuilder().WithGoModuleFunction(hostCall, []api.ValueType{i32, i32, i32, i32, i32}, []api.ValueType{i32}).Export("host_call").
 		NewFunctionBuilder().WithGoModuleFunction(hostInterrupt, []api.ValueType{}, []api.ValueType{i32}).Export("host_interrupt").
 		NewFunctionBuilder().WithGoModuleFunction(stub(0), []api.ValueType{i32, i32}, []api.ValueType{i32}).Export("host_get_timezone_offset").
 		NewFunctionBuilder().WithGoModuleFunction(stub(0), []api.ValueType{i32, i32}, []api.ValueType{i32}).Export("host_module_load").
 		NewFunctionBuilder().WithGoModuleFunction(stub(0), []api.ValueType{i32, i32}, []api.ValueType{i32}).Export("host_module_normalize").
 		NewFunctionBuilder().WithGoModuleFunction(api.GoModuleFunc(func(ctx context.Context, m api.Module, stack []uint64) {}), []api.ValueType{i32, i32, i32}, []api.ValueType{}).Export("host_promise_rejection").
-		Instantiate(ctx)
-	if err != nil {
+		Instantiate(ctx); err != nil {
+		cleanup()
 		return nil, fmt.Errorf("codemode: build env module: %w", err)
 	}
-	defer env.Close(ctx)
-	inst, err := qjsShared.rt.InstantiateModule(ctx, mod, wazero.NewModuleConfig())
+	inst, err := rt.InstantiateWithConfig(ctx, quickjsWasm, wazero.NewModuleConfig())
 	if err != nil {
+		cleanup()
 		return nil, fmt.Errorf("codemode: instantiate quickjs.wasm: %w", err)
 	}
-	vm := &qjsVM{inst: inst, mem: inst.ExportedMemory("memory"), f: map[string]api.Function{}}
+	vm := &qjsVM{rt: rt, inst: inst, mem: inst.ExportedMemory("memory"), f: map[string]api.Function{}}
 	for _, name := range []string{
 		"_initialize", "qjs_init", "qjs_set_memory_limit", "qjs_set_max_stack_size",
 		"qjs_set_interrupt_handler", "qjs_eval", "qjs_get_exception", "qjs_is_exception",
@@ -202,40 +233,40 @@ func (e *quickjsEngine) boot(ctx context.Context, mod wazero.CompiledModule, r *
 	} {
 		fn := inst.ExportedFunction(name)
 		if fn == nil {
-			inst.Close(ctx)
+			cleanup()
 			return nil, fmt.Errorf("codemode: quickjs.wasm export %q missing", name)
 		}
 		vm.f[name] = fn
 	}
 	ctx2 := context.Background()
 	if _, err := vm.f["_initialize"].Call(ctx2); err != nil {
-		inst.Close(ctx2)
+		cleanup()
 		return nil, fmt.Errorf("codemode: WASI reactor init: %w", err)
 	}
 	if res, err := vm.f["qjs_init"].Call(ctx2); err != nil || res[0] != 0 {
-		inst.Close(ctx2)
+		cleanup()
 		return nil, fmt.Errorf("codemode: qjs_init failed: %v %w", res, err)
 	}
 	// Memory cap in bytes (i32 on wasm32) and stack cap; the interrupt handler
 	// is enabled so host_interrupt is polled by the guest runtime.
 	cfg := r.sandbox.cfg
 	if _, err := vm.f["qjs_set_memory_limit"].Call(ctx2, uint64(uint32(cfg.MemoryBytes))); err != nil {
-		inst.Close(ctx2)
+		cleanup()
 		return nil, err
 	}
 	if _, err := vm.f["qjs_set_max_stack_size"].Call(ctx2, qjsMaxStackSize); err != nil {
-		inst.Close(ctx2)
+		cleanup()
 		return nil, err
 	}
 	if _, err := vm.f["qjs_set_interrupt_handler"].Call(ctx2, 1); err != nil {
-		inst.Close(ctx2)
+		cleanup()
 		return nil, err
 	}
 	return vm, nil
 }
 
 func (vm *qjsVM) close() {
-	_ = vm.inst.Close(context.Background())
+	_ = vm.rt.Close(context.Background())
 }
 
 func (vm *qjsVM) call(name string, params ...uint64) (uint64, error) {
@@ -469,6 +500,9 @@ type qjsRun struct {
 	outputLen int
 
 	completions chan qjsCompletion
+	closed      chan struct{}
+	toolsDone   chan struct{}
+	toolsExited bool
 	callSlots   chan struct{}
 	toolWG      sync.WaitGroup
 	pending     map[int]*qjsPending
@@ -506,8 +540,19 @@ func newQjsRun(s *Sandbox, src Source, opts ExecOptions) *qjsRun {
 		store:       newScriptStore(opts.Store, s.cfg.StoreValueChars, s.cfg.StoreTotalChars),
 		recorder:    newCallRecorder(),
 		completions: make(chan qjsCompletion, 64),
+		closed:      make(chan struct{}),
 		callSlots:   make(chan struct{}, s.cfg.MaxConcurrency),
 		pending:     map[int]*qjsPending{},
+	}
+}
+
+// sendCompletion delivers a tool result to the VM loop unless the execution
+// has already been cancelled or closed.
+func (r *qjsRun) sendCompletion(c qjsCompletion) {
+	select {
+	case r.completions <- c:
+	case <-r.ctx.Done():
+	case <-r.closed:
 	}
 }
 
@@ -640,9 +685,7 @@ func (r *qjsRun) startToolCall(name, argsJSON string) uint32 {
 	}
 	r.pending[idx] = &qjsPending{resolve: resolvePtr, reject: rejectPtr}
 	ctx := r.ctx
-	r.toolWG.Add(1)
-	go func() {
-		defer r.toolWG.Done()
+	r.toolWG.Go(func() {
 		started := time.Now()
 		select {
 		case r.callSlots <- struct{}{}:
@@ -651,7 +694,7 @@ func (r *qjsRun) startToolCall(name, argsJSON string) uint32 {
 			r.finishCall(idx, CallCancelled, time.Since(started), "codemode: execution stopped before this call ran")
 			return
 		}
-		value, execErr := runTool(ctx, spec, json.RawMessage(argsJSON))
+		value, execErr := runTool(withCallIndex(ctx, idx), spec, json.RawMessage(argsJSON))
 		elapsed := time.Since(started)
 		if execErr != nil {
 			if ctx.Err() != nil {
@@ -659,18 +702,18 @@ func (r *qjsRun) startToolCall(name, argsJSON string) uint32 {
 				return
 			}
 			r.finishCall(idx, CallError, elapsed, execErr.Error())
-			r.completions <- qjsCompletion{idx: idx, errMsg: execErr.Error()}
+			r.sendCompletion(qjsCompletion{idx: idx, errMsg: execErr.Error()})
 			return
 		}
 		raw, err := json.Marshal(value)
 		if err != nil {
 			r.finishCall(idx, CallError, elapsed, err.Error())
-			r.completions <- qjsCompletion{idx: idx, errMsg: "codemode: tool result must be JSON-serialisable: " + err.Error()}
+			r.sendCompletion(qjsCompletion{idx: idx, errMsg: "codemode: tool result must be JSON-serialisable: " + err.Error()})
 			return
 		}
 		r.finishCall(idx, CallOK, elapsed, "")
-		r.completions <- qjsCompletion{idx: idx, valueJSON: string(raw)}
-	}()
+		r.sendCompletion(qjsCompletion{idx: idx, valueJSON: string(raw)})
+	})
 	return uint32(promise)
 }
 

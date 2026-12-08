@@ -213,9 +213,7 @@ func (r *run) startCall(ctx context.Context, spec ToolSpec, call goja.FunctionCa
 	promise, resolve, reject := vm.NewPromise()
 	started := time.Now()
 
-	r.toolWG.Add(1)
-	go func() {
-		defer r.toolWG.Done()
+	r.toolWG.Go(func() {
 		select {
 		case r.callSlots <- struct{}{}:
 			defer func() { <-r.callSlots }()
@@ -226,7 +224,7 @@ func (r *run) startCall(ctx context.Context, spec ToolSpec, call goja.FunctionCa
 			return
 		}
 
-		value, execErr := runTool(ctx, spec, args)
+		value, execErr := runTool(withCallIndex(ctx, idx), spec, args)
 		elapsed := time.Since(started)
 		if execErr != nil {
 			// A tool that failed because the execution is over reports as
@@ -242,7 +240,7 @@ func (r *run) startCall(ctx context.Context, spec ToolSpec, call goja.FunctionCa
 		}
 		r.finishCall(idx, CallOK, elapsed, "")
 		r.post(ctx, func() { _ = resolve(value) })
-	}()
+	})
 
 	return vm.ToValue(promise)
 }

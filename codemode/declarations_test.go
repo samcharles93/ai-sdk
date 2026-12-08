@@ -204,7 +204,7 @@ func TestSearchToolsNamespaceScope(t *testing.T) {
 
 func TestRenderDeclarationsPerToolCap(t *testing.T) {
 	props := make([]string, 0, 200)
-	for i := 0; i < 200; i++ {
+	for i := range 200 {
 		props = append(props, fmt.Sprintf(`"f%d":{"type":"string","description":"field %d with a long description"}`, i, i))
 	}
 	huge := ToolSpec{

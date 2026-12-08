@@ -24,10 +24,30 @@ type ToolSpec struct {
 	// trip; the returned value must be JSON-serialisable. A returned error is
 	// thrown into the script as an Error with the same message.
 	//
-	// ctx is cancelled when the script finishes, times out, is cancelled, or
-	// the sandbox closes, so a tool that outlives it stops and reports a
-	// cancelled call.
+	// ctx carries the call's deterministic 0-based index (readable via
+	// CallIndex) and is cancelled when the script finishes, times out, is
+	// cancelled, or the sandbox closes, so a tool that outlives it stops and
+	// reports a cancelled call.
 	Execute func(ctx context.Context, args json.RawMessage) (any, error)
+}
+
+type callIndexKey struct{}
+
+func withCallIndex(ctx context.Context, idx int) context.Context {
+	return context.WithValue(ctx, callIndexKey{}, idx)
+}
+
+// CallIndex returns the deterministic 0-based tool call index assigned by the
+// sandbox when a script invokes a tool, matching the call's position in
+// Result.Calls regardless of concurrent execution or completion order.
+//
+// It returns (0, false) when ctx was not passed to a ToolSpec.Execute call.
+func CallIndex(ctx context.Context) (int, bool) {
+	if ctx == nil {
+		return 0, false
+	}
+	idx, ok := ctx.Value(callIndexKey{}).(int)
+	return idx, ok
 }
 
 // Config bounds one sandbox's execution. A zero field takes the package
