@@ -65,6 +65,10 @@ type Config struct {
 	// exit before returning anyway. The worker keeps its admission slot until
 	// it actually exits. Zero means DefaultJoinGrace.
 	JoinGrace time.Duration
+	// MemoryBytes caps the guest VM's heap. Only engines that can bound memory
+	// (quickjs-wasi) enforce it; goja ignores it. Zero means
+	// DefaultMemoryBytes.
+	MemoryBytes int64
 	// StoreValueChars caps one store() value. Zero means
 	// DefaultStoreValueChars.
 	StoreValueChars int
@@ -90,6 +94,8 @@ const (
 	DefaultAdmissionWait = 60 * time.Second
 	// DefaultJoinGrace is how long Execute waits for a wedged VM goroutine.
 	DefaultJoinGrace = 5 * time.Second
+	// DefaultMemoryBytes caps the guest VM heap at 64 MiB.
+	DefaultMemoryBytes int64 = 64 << 20
 
 	defaultScriptSourceName = "codemode.js"
 )
