@@ -54,7 +54,7 @@ func ParseSource(script string) (Source, error) {
 		// silently ignoring it runs the script on the default budget while the
 		// model believes it asked for its own. Refuse instead.
 		if line, found := findOptionsLine(rest); found {
-			return Source{}, &SourceError{Message: fmt.Sprintf("options line on line %d: %s must be the first line", line+1, optionsPrefix)}
+			return Source{}, &SourceError{Message: fmt.Sprintf("options line on line %d: %s must be the first line", line+2, optionsPrefix)}
 		}
 		return Source{Code: script}, nil
 	}

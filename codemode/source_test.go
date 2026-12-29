@@ -2,6 +2,7 @@ package codemode
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -55,20 +56,26 @@ func TestParseSourceOptionsErrors(t *testing.T) {
 func TestParseSourceOptionsNotOnFirstLine(t *testing.T) {
 	// An options line anywhere but the first must fail loudly, naming the line:
 	// silently running on the default budget is worse than refusing.
-	cases := map[string]string{
-		"second line":    "const a = 1;\n// @options: {\"timeout_ms\": 100}\nreturn a;",
-		"after blank":    "\n// @options: {\"timeout_ms\": 100}\nreturn 1;",
-		"after comment":  "// hello\n// @options: {}\nreturn 1;",
-		"indented third": "const a = 1;\nconst b = 2;\n  // @options: {\"timeout_ms\": 100}\nreturn a;",
+	cases := map[string]struct {
+		script   string
+		wantLine int
+	}{
+		"second line":    {"const a = 1;\n// @options: {\"timeout_ms\": 100}\nreturn a;", 2},
+		"after blank":    {"\n// @options: {\"timeout_ms\": 100}\nreturn 1;", 2},
+		"after comment":  {"// hello\n// @options: {}\nreturn 1;", 2},
+		"indented third": {"const a = 1;\nconst b = 2;\n  // @options: {\"timeout_ms\": 100}\nreturn a;", 3},
 	}
-	for name, script := range cases {
+	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			_, err := ParseSource(script)
+			_, err := ParseSource(tc.script)
 			if err == nil {
-				t.Fatalf("want an error for %q", script)
+				t.Fatalf("want an error for %q", tc.script)
 			}
 			if _, ok := errors.AsType[*SourceError](err); !ok {
 				t.Fatalf("want a SourceError, got %T: %v", err, err)
+			}
+			if !strings.Contains(err.Error(), fmt.Sprintf("line %d:", tc.wantLine)) {
+				t.Fatalf("want line %d, got %v", tc.wantLine, err)
 			}
 			if !strings.Contains(err.Error(), "first line") {
 				t.Fatalf("error should say options must be first: %v", err)
